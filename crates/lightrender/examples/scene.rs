@@ -8,8 +8,8 @@
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_6, PI};
 use std::path::{Path, PathBuf};
 
-use lightrender::figure::{Character, Figure, Hands, Outfit, Paint, Pose};
 use glam::Vec3;
+use lightrender::figure::{Character, Figure, Hands, Outfit, Paint, Pose};
 use lightrender::{
     Environment, Grade, Instance, ModelId, ModelInfo, Offscreen, OrbitCamera, SceneDraw, Shape,
     Wedge, assets, write_png,
@@ -25,9 +25,10 @@ const CLOSE_UP: [u32; 2] = [1920, 1200];
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (flags, paths): (Vec<String>, Vec<String>) =
         std::env::args().skip(1).partition(|a| a.starts_with("--"));
-    let out = paths
-        .first()
-        .map_or_else(|| PathBuf::from("target/lightrender-scene.png"), PathBuf::from);
+    let out = paths.first().map_or_else(
+        || PathBuf::from("target/lightrender-scene.png"),
+        PathBuf::from,
+    );
     let env = Environment {
         grade: if flags.iter().any(|f| f == "--cinematic") {
             Grade::CINEMATIC

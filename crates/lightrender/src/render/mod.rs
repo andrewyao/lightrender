@@ -1181,11 +1181,7 @@ impl Renderer {
 
     /// What the scene pass draws: the land in view, each run of shapes and
     /// models, and the figures.
-    fn scene_triangles(
-        &self,
-        runs: &[u32],
-        model_runs: &[u32],
-    ) -> u64 {
+    fn scene_triangles(&self, runs: &[u32], model_runs: &[u32]) -> u64 {
         let land: u64 = self
             .terrain
             .values()
@@ -1218,12 +1214,7 @@ impl Renderer {
     }
 
     /// Pass `p`'s run of the uploaded instances for each shape.
-    fn draw_instances(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        runs: &[Vec<u32>; PASSES],
-        p: usize,
-    ) {
+    fn draw_instances(&self, pass: &mut wgpu::RenderPass<'_>, runs: &[Vec<u32>; PASSES], p: usize) {
         let stride = std::mem::size_of::<GpuInstance>() as u64;
         let mut start: u64 = runs[..p].iter().flatten().map(|&n| u64::from(n)).sum();
         for (mesh, &n) in self.meshes.iter().zip(&runs[p]) {
@@ -1248,14 +1239,13 @@ impl Renderer {
     }
 
     /// Pass `p`'s run of the uploaded models for each model.
-    fn draw_models(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        runs: &[Vec<u32>; PASSES],
-        p: usize,
-    ) {
+    fn draw_models(&self, pass: &mut wgpu::RenderPass<'_>, runs: &[Vec<u32>; PASSES], p: usize) {
         let stride = std::mem::size_of::<GpuInstance>() as u64;
         let lib = model::library();
+        // A game without models has no buffer to bind.
+        if lib.indices.is_empty() {
+            return;
+        }
         pass.set_bind_group(2, &self.library_group, &[]);
         pass.set_vertex_buffer(0, self.library.vertices.slice(..));
         pass.set_index_buffer(self.library.indices.slice(..), wgpu::IndexFormat::Uint32);

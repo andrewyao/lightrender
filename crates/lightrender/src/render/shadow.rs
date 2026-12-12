@@ -68,7 +68,6 @@ pub(crate) fn sun_view_proj(view: &View, sun: Vec3, half: f32, ground: f32) -> M
     proj * light
 }
 
-
 #[cfg(test)]
 pub(crate) mod tests {
     use glam::{Vec3, Vec3Swizzles, Vec4Swizzles};

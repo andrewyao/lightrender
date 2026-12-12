@@ -1,5 +1,8 @@
 # Every gate a commit must pass.
-check: test clippy wasm
+check: fmt test clippy wasm
+
+fmt:
+    cargo fmt --check
 
 test:
     cargo test --workspace

@@ -298,7 +298,11 @@ fn what_lies_wholly_past_the_fog_is_left_out_and_what_reaches_in_is_drawn() {
 fn a_figure_behind_the_eye_is_not_drawn() {
     use lightrender::figure::{Character, Figure, Outfit, Paint, Pose};
     let mut off = Offscreen::new(fixture::install(), SIZE).unwrap();
-    let view = View::look(Vec3::new(0.0, 1.6, 0.0), Vec3::new(0.0, 1.0, -10.0), off.aspect());
+    let view = View::look(
+        Vec3::new(0.0, 1.6, 0.0),
+        Vec3::new(0.0, 1.0, -10.0),
+        off.aspect(),
+    );
     let man = |z: f32| Figure {
         character: Character::Man,
         outfit: Outfit::Bare,
@@ -979,7 +983,8 @@ fn fallen_leaves_strew_the_land_only_where_it_has_them() {
     );
     let rgba = render(&mut off, &view, &[], &[]);
     if let Some(dir) = std::env::var_os("LIGHTRENDER_DUMP") {
-        lightrender::write_png(&std::path::Path::new(&dir).join("litter.png"), SIZE, &rgba).unwrap();
+        lightrender::write_png(&std::path::Path::new(&dir).join("litter.png"), SIZE, &rgba)
+            .unwrap();
     }
     let strewn = leafy(&rgba);
     let all = (SIZE[0] * SIZE[1]) as usize;

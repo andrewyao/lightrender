@@ -238,7 +238,7 @@ impl Library {
             let at = lib.models.len();
             lib.append(Library::parse(file, info.get(at..).unwrap_or(&[]))?)?;
         }
-        if lib.models.len() != info.len() || lib.models.is_empty() {
+        if lib.models.len() != info.len() {
             return Err(BadAsset::Models(lib.models.len()));
         }
         if let Some(bad) = info
@@ -390,7 +390,6 @@ impl Library {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -421,7 +420,10 @@ mod tests {
             assert_eq!(library().models[near.index()].info.far, Some(far));
             assert!((far.height() - near.height()).abs() < 1.0, "{far:?}");
             let (a, b) = (near.bounds(), far.bounds());
-            assert!(a.0.distance(b.0) < 1.5 && a.1.distance(b.1) < 1.5, "{far:?}");
+            assert!(
+                a.0.distance(b.0) < 1.5 && a.1.distance(b.1) < 1.5,
+                "{far:?}"
+            );
             assert!(far.triangles() * 3 < near.triangles(), "{far:?}");
         }
     }
@@ -454,7 +456,10 @@ mod tests {
         );
         let mut far = MODELS;
         far[0].far = Some(ModelId(30));
-        assert_eq!(Library::load(&[PROPS], &far).unwrap_err(), BadAsset::Model(0));
+        assert_eq!(
+            Library::load(&[PROPS], &far).unwrap_err(),
+            BadAsset::Model(0)
+        );
     }
 
     /// Two files number their models on from each other, over one texture
@@ -468,7 +473,8 @@ mod tests {
         assert_eq!(lib.layers.len(), 2 * one.layers.len());
         let (a, b) = (&lib.models[5], &lib.models[35]);
         assert_eq!(a.count, b.count);
-        let layer = |m: &Mesh, lib: &Library| lib.vertices[lib.indices[m.first as usize] as usize].extra[0];
+        let layer =
+            |m: &Mesh, lib: &Library| lib.vertices[lib.indices[m.first as usize] as usize].extra[0];
         assert_eq!(
             usize::from(layer(b, &lib)),
             usize::from(layer(a, &lib)) + one.layers.len()
@@ -478,7 +484,10 @@ mod tests {
     #[test]
     fn a_truncated_or_corrupt_asset_is_an_error_not_a_panic() {
         for cut in [0, 3, 8, 11, 100, PROPS.len() / 2, PROPS.len() - 1] {
-            assert!(Library::parse(&PROPS[..cut], &MODELS).is_err(), "cut at {cut}");
+            assert!(
+                Library::parse(&PROPS[..cut], &MODELS).is_err(),
+                "cut at {cut}"
+            );
         }
         let mut bad = PROPS.to_vec();
         bad[0] = b'X';

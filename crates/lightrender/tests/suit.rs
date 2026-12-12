@@ -6,7 +6,9 @@ use std::f32::consts::PI;
 
 use glam::Vec3;
 use lightrender::figure::{Character, Figure, Outfit, Paint, Pose};
-use lightrender::{Environment, ModelId, ModelInfo, Offscreen, OrbitCamera, SceneDraw, View, assets};
+use lightrender::{
+    Environment, ModelId, ModelInfo, Offscreen, OrbitCamera, SceneDraw, View, assets,
+};
 
 mod fixture;
 
@@ -54,12 +56,19 @@ fn a_figure_wears_its_suit_keeps_its_skin_and_shades_the_ground_behind_it() {
     let with = draw(&mut off, &[figure]);
     let without = draw(&mut off, &[]);
     let [r, g, b] = pixel(&with, &view, Vec3::new(0.0, 0.5, 0.0));
-    assert!(b > 100 && b > r + 40 && b > g + 30, "blue shorts: {:?}", [r, g, b]);
+    assert!(
+        b > 100 && b > r + 40 && b > g + 30,
+        "blue shorts: {:?}",
+        [r, g, b]
+    );
     let [r, g, b] = pixel(&with, &view, Vec3::new(0.0, 0.72, 0.0));
     assert!(r > b + 30 && r > g, "a bare chest: {:?}", [r, g, b]);
     // The default sun is (0.45, 1, 0.3): the body's shadow falls toward -x, -z.
     let shaded = Vec3::new(-0.27, 0.0, -0.18);
     let sum = |c: [u8; 3]| c.iter().map(|&v| u32::from(v)).sum::<u32>();
     let (dark, bare) = (pixel(&with, &view, shaded), pixel(&without, &view, shaded));
-    assert!(sum(dark) * 10 < sum(bare) * 9, "shadowed: {dark:?} vs {bare:?}");
+    assert!(
+        sum(dark) * 10 < sum(bare) * 9,
+        "shadowed: {dark:?} vs {bare:?}"
+    );
 }

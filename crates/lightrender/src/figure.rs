@@ -2165,9 +2165,15 @@ mod tests {
         let new = figures();
         for c in Character::HUMANS {
             let found = parts(new, c);
-            assert!(found.contains(&part::BODY) && !found.contains(&part::SUIT), "{c:?}: {found:?}");
+            assert!(
+                found.contains(&part::BODY) && !found.contains(&part::SUIT),
+                "{c:?}: {found:?}"
+            );
         }
-        for (c, beasts) in Character::BEASTS.iter().zip(&crate::assets::loaded().beasts) {
+        for (c, beasts) in Character::BEASTS
+            .iter()
+            .zip(&crate::assets::loaded().beasts)
+        {
             assert_eq!(parts(beasts, *c), [part::AS_IS].into(), "{c:?}");
         }
     }

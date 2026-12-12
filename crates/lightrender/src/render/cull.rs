@@ -113,7 +113,6 @@ pub(crate) fn sort_into_runs(
     runs
 }
 
-
 #[cfg(test)]
 mod tests {
     use glam::Vec3;
