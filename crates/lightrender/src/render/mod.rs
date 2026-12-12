@@ -175,6 +175,8 @@ pub struct Renderer {
     staging: Vec<GpuInstance>,
     /// This frame's figures that fog leaves visible.
     figures: Vec<Figure>,
+    /// Which passes each of `figures` lands in.
+    figure_passes: Vec<[bool; PASSES]>,
     terrain: BTreeMap<u64, Land>,
     depth: Option<(wgpu::TextureView, [u32; 2])>,
     /// A flat linear colour drawn in place of the sky and the ground.
@@ -760,6 +762,7 @@ impl Renderer {
             veils: vertex_buffer(device, "veils", 256),
             staging: Vec::new(),
             figures: Vec::new(),
+            figure_passes: Vec::new(),
             terrain: BTreeMap::new(),
             depth: None,
             backdrop: None,
@@ -1021,6 +1024,12 @@ impl Renderer {
                 .iter()
                 .filter(|f| !f.hidden_by_fog(&cut) && characters[f.character as usize].is_some()),
         );
+        self.figure_passes.clear();
+        self.figure_passes.extend(
+            self.figures
+                .iter()
+                .map(|f| sights.each_ref().map(|s| s.holds(f.bound()))),
+        );
         self.upload_skeletons(device, queue);
 
         if self
@@ -1053,7 +1062,7 @@ impl Renderer {
             casters.set_pipeline(&self.model_shadow);
             self.draw_models(&mut casters, &model_runs, i + 1);
             casters.set_pipeline(&self.figure_shadow);
-            self.draw_figures(&mut casters);
+            self.draw_figures(&mut casters, i + 1);
         }
 
         let (depth, _) = self.depth.as_ref().expect("made above");
@@ -1123,7 +1132,7 @@ impl Renderer {
         pass.set_pipeline(&self.model);
         self.draw_models(&mut pass, &model_runs, 0);
         pass.set_pipeline(&self.figure);
-        self.draw_figures(&mut pass);
+        self.draw_figures(&mut pass, 0);
 
         // Markings go over the scene, or into an overlay of their own.
         // That pass runs even with none, to clear the overlay.
@@ -1198,7 +1207,9 @@ impl Renderer {
         let figures: u64 = self
             .figures
             .iter()
-            .filter_map(|f| {
+            .zip(&self.figure_passes)
+            .filter(|(_, passes)| passes[0])
+            .filter_map(|(f, _)| {
                 let (dressed, _) = self.characters[f.character as usize].as_ref()?;
                 Some(u64::from(dressed[f.outfit as usize].count))
             })
@@ -1296,9 +1307,13 @@ impl Renderer {
         }
     }
 
-    /// The uploaded `figures`, each with its own bones and character.
-    fn draw_figures(&self, pass: &mut wgpu::RenderPass<'_>) {
+    /// The uploaded `figures` that land in pass `p`, each with its own
+    /// bones and character.
+    fn draw_figures(&self, pass: &mut wgpu::RenderPass<'_>, p: usize) {
         for (i, f) in self.figures.iter().enumerate() {
+            if !self.figure_passes[i][p] {
+                continue;
+            }
             let Ok(offset) = u32::try_from(i as u64 * self.skeleton_stride) else {
                 return;
             };
@@ -1652,6 +1667,21 @@ mod tests {
         assert!(SCENE_WGSL.contains(&want), "shader lacks `{want}`");
         let want = format!("i < {}; i++", MAX_LIGHTS);
         assert!(SCENE_WGSL.contains(&want), "shader lacks `{want}`");
+    }
+
+    #[test]
+    fn the_shader_numbers_every_part_as_the_engine_does() {
+        use crate::figure::part;
+        for (name, code) in [
+            ("AS_IS", part::AS_IS),
+            ("BODY", part::BODY),
+            ("ARM", part::ARM),
+            ("SUIT", part::SUIT),
+            ("HAIR", part::HAIR),
+        ] {
+            let want = format!("const PART_{name}: u32 = {code}u;");
+            assert!(SCENE_WGSL.contains(&want), "shader lacks `{want}`");
+        }
     }
 
     #[test]

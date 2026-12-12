@@ -120,6 +120,11 @@ impl Offscreen {
         self.renderer.drop_terrain(id);
     }
 
+    /// Triangles the last frame drew, shadows left out.
+    pub fn triangles(&self) -> u64 {
+        self.renderer.triangles()
+    }
+
     pub fn size(&self) -> [u32; 2] {
         [self.target.width(), self.target.height()]
     }

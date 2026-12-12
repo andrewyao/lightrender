@@ -57,6 +57,7 @@ struct Skeleton {
 const PART_AS_IS: u32 = 0u;
 const PART_BODY: u32 = 1u;
 const PART_ARM: u32 = 2u;
+const PART_SUIT: u32 = 4u;
 const PART_HAIR: u32 = 8u;
 
 fn part_of(normal: vec4<f32>) -> u32 {
@@ -918,6 +919,9 @@ fn fs_figure(in: Lit) -> @location(0) vec4<f32> {
         }
         case PART_ARM: {
             color = select(skin, skeleton.top.rgb * cloth, abs(in.bind.x) < lines.x);
+        }
+        case PART_SUIT: {
+            color = mix(texel.rgb, skeleton.top.rgb * shading, texel.a);
         }
         default: {
             color = skeleton.hair.rgb * shading;

@@ -292,6 +292,43 @@ fn what_lies_wholly_past_the_fog_is_left_out_and_what_reaches_in_is_drawn() {
     );
 }
 
+/// The scene pass leaves out a figure wholly behind the eye, as it does
+/// shapes and models.
+#[test]
+fn a_figure_behind_the_eye_is_not_drawn() {
+    use lightrender::figure::{Character, Figure, Outfit, Paint, Pose};
+    let mut off = Offscreen::new(fixture::install(), SIZE).unwrap();
+    let view = View::look(Vec3::new(0.0, 1.6, 0.0), Vec3::new(0.0, 1.0, -10.0), off.aspect());
+    let man = |z: f32| Figure {
+        character: Character::Man,
+        outfit: Outfit::Bare,
+        feet: Vec3::new(0.0, 0.0, z),
+        yaw: 0.0,
+        paint: Paint::default(),
+        pose: Pose::default(),
+        scale: 1.0,
+    };
+    let mut drawn = |figures: &[Figure]| {
+        off.render(
+            &view,
+            &SceneDraw {
+                instances: &[],
+                models: &[],
+                figures,
+                wedges: &[],
+                veils: &[],
+                lights: &[],
+                env: Environment::default(),
+                seconds: 0.0,
+            },
+        );
+        off.triangles()
+    };
+    let none = drawn(&[]);
+    assert!(drawn(&[man(-6.0)]) > none + 1000, "a man ahead is drawn");
+    assert_eq!(drawn(&[man(8.0)]), none, "a man behind is not");
+}
+
 #[test]
 fn figures_wholly_past_the_fog_are_left_out() {
     use lightrender::figure::{Character, FIGURE_REACH, Figure, Outfit, Paint, Pose};

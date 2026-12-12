@@ -1,8 +1,8 @@
 //! The assets the tests and examples draw: lightlifesim's people (format
-//! version 2, painted by part), the animals, and the scenery props, all
-//! CC0 work of Quaternius or grown by its bake. `figures-v1.bin` is
-//! lightandexplore's people, an older format whose suits are dyed by
-//! their texture's alpha.
+//! version 4, painted by part; lightlifesim baked it as version 2), the
+//! animals, and the scenery props, all CC0 work of Quaternius or grown by
+//! its bake. `figures-v1.bin` is lightandexplore's people, an older format
+//! whose suits are dyed by their texture's alpha.
 //!
 //! Included by path from the crate's unit tests, its integration tests,
 //! and its examples, so it names what it uses through `super`.
@@ -80,8 +80,14 @@ pub fn trees() -> impl Iterator<Item = (ModelId, ModelId)> {
 }
 
 pub fn install() -> assets::Installed {
+    install_with(FIGURES)
+}
+
+/// The fixtures, with `figures` for the people. The first install in a
+/// process holds for the rest of it.
+pub fn install_with(figures: &[u8]) -> assets::Installed {
     assets::install(assets::Assets {
-        figures: FIGURES,
+        figures,
         beasts: BEASTS,
         models: &[PROPS],
         info: &MODELS,

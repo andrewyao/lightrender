@@ -9,7 +9,7 @@
 //! f32 x 3 translation:
 //!
 //! ```text
-//! "LSFG" u32 version (1 or 2)
+//! "LSFG" u32 version (1 to 4)
 //! u16 joints, each: u8 name length, name, u8 parent (255: none, else an
 //!     earlier joint), the rest the clips were made for
 //! u8 clips, each: u8 name length, name, f32 seconds per loop, f32 metres
@@ -18,10 +18,10 @@
 //!     f32 x 3 translation for every sample if it moves, else once
 //! u8 characters, each: f32 stride scale, then per joint its own rest and
 //!     f32 x 12 inverse bind matrix rows; then its meshes (version 3: u8
-//!     meshes, each a u8 outfit and a mesh; earlier: one mesh); u32 length
-//!     and a PNG base colour
+//!     meshes, each a u8 outfit and a mesh; the others: one mesh); u32
+//!     length and a PNG base colour
 //! a mesh: u32 vertices, each: f32 x 3 position, i8 x 3 normal and a u8
-//!     `part` code,
+//!     `part` code (version 4; before, unused),
 //!     u16 x 2 texture coordinate, u8 x 4 joint indices, u8 x 4 weights
 //!     summing to 255; u32 indices, each u16, three per triangle
 //! ```
@@ -29,12 +29,19 @@
 //! A version 3 outfit is its index in `Outfit::ALL`. The first mesh is
 //! `Bare`, and no outfit comes twice. Each other mesh is the body with what
 //! its garments cover cut away and the garments added, on the same
-//! skeleton and over the same texture. An earlier version's one mesh is
+//! skeleton and over the same texture. Another version's one mesh is
 //! `Bare`.
 //!
-//! The people's skin and hair are grey in their texture, and each vertex's
-//! `part` says how the shader paints it: see `part` and `Paint`. The
-//! animals' textures keep their own colours.
+//! How the people are painted depends on the version:
+//!
+//! - Version 4: skin and hair are grey in the texture, and each vertex's
+//!   `part` says how the shader paints it: see `part` and `Paint`.
+//! - Versions 2 and 3: the texture's alpha says how much of each texel is
+//!   suit, which takes `Paint::top`, the rest keeping its own colour.
+//! - Version 1: as 2 and 3, but the suit is found from the texture as it
+//!   loads: dark grey of low saturation.
+//!
+//! The animals' textures keep their own colours.
 //!
 //! Clip samples are evenly spaced over the loop, the last repeating the
 //! first. A character plays a clip by turning each joint as far from its
@@ -64,6 +71,9 @@ pub mod part {
     pub const ARM: u8 = 2;
     /// Hair-coloured, always.
     pub const BROWS: u8 = 3;
+    /// `Paint::top` where the texture's alpha says it is suit, its own
+    /// colour elsewhere: every vertex of a person from before version 4.
+    pub const SUIT: u8 = 4;
     /// `HAIR + k` is hairstyle k: hair-coloured, and only there when the
     /// figure's `Paint::hairdo` is k.
     pub const HAIR: u8 = 8;
@@ -213,6 +223,17 @@ impl Default for Paint {
     }
 }
 
+impl Paint {
+    /// Dressed in `color`: a body from before version 4 wears it as its
+    /// suit, a later one as its top.
+    pub fn suit(color: [f32; 3]) -> Paint {
+        Paint {
+            top: color,
+            ..Paint::default()
+        }
+    }
+}
+
 /// Where a person's clothes end, painted over the body. Each is measured
 /// along joints of the bind pose, so it fits every body and build.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -254,7 +275,13 @@ pub const FIGURE_REACH: f32 = 2.5;
 impl Figure {
     /// Whether fog hides it and its shadow.
     pub fn hidden_by_fog(&self, cut: &FogCut) -> bool {
-        cut.hides(self.feet, FIGURE_REACH * self.scale.max(1.0))
+        let (centre, reach) = self.bound();
+        cut.hides(centre, reach)
+    }
+
+    /// A sphere that holds it in any pose.
+    pub(crate) fn bound(&self) -> (Vec3, f32) {
+        (self.feet, FIGURE_REACH * self.scale.max(1.0))
     }
 }
 
@@ -753,6 +780,15 @@ pub(crate) struct Body {
 }
 
 impl Body {
+    /// Marks every vertex `part::SUIT`, for a person whose asset has no
+    /// parts.
+    fn suit(&mut self) {
+        let meshes = std::iter::once(&mut self.bare).chain(self.worn.iter_mut().map(|(_, m)| m));
+        for v in meshes.flat_map(|m| &mut m.vertices) {
+            v.normal[3] = part::SUIT as i8;
+        }
+    }
+
     /// Whether the asset dresses it in `outfit`. Every body wears `Bare`.
     pub(crate) fn wears(&self, outfit: Outfit) -> bool {
         outfit == Outfit::Bare || self.worn.iter().any(|(o, _)| *o == outfit)
@@ -1031,10 +1067,10 @@ impl Figures {
             return Err(BadAsset::Magic);
         }
         let version = r.u32()?;
-        if !(1..=3).contains(&version) {
+        if !(1..=4).contains(&version) {
             return Err(BadAsset::Magic);
         }
-        let (masked, dressed) = (version >= 2, version >= 3);
+        let (masked, dressed, parts) = (version >= 2, version == 3, version == 4);
         let joints = r.u16()?;
         if joints == 0 || joints > JOINTS || (rigged && joints != JOINTS) {
             return Err(BadAsset::Joints(joints));
@@ -1152,6 +1188,9 @@ impl Figures {
             let mut body = Self::parse_body(&mut r, &reference, joints, dressed)?;
             if !masked {
                 mask_suit(&mut body.albedo);
+            }
+            if rigged && !parts {
+                body.suit();
             }
             bodies.push(body);
         }
@@ -2103,8 +2142,34 @@ mod tests {
     #[test]
     fn an_unknown_version_is_refused() {
         let mut bytes = ASSET.to_vec();
-        bytes[4] = 4;
+        bytes[4] = 5;
         assert_eq!(Figures::parse(&bytes).unwrap_err(), BadAsset::Magic);
+    }
+
+    /// A person from before version 4 is painted as one suit; one from
+    /// version 4 by the parts its asset gives; an animal keeps its own.
+    #[test]
+    fn people_without_parts_wear_a_suit_and_animals_keep_their_colours() {
+        let parts = |f: &Figures, c: Character| -> std::collections::BTreeSet<u8> {
+            f.body(c)
+                .bare
+                .vertices
+                .iter()
+                .map(|v| v.normal[3] as u8)
+                .collect()
+        };
+        let old = Figures::parse(crate::fixture::FIGURES_V1).unwrap();
+        for c in Character::HUMANS {
+            assert_eq!(parts(&old, c), [part::SUIT].into(), "{c:?}");
+        }
+        let new = figures();
+        for c in Character::HUMANS {
+            let found = parts(new, c);
+            assert!(found.contains(&part::BODY) && !found.contains(&part::SUIT), "{c:?}: {found:?}");
+        }
+        for (c, beasts) in Character::BEASTS.iter().zip(&crate::assets::loaded().beasts) {
+            assert_eq!(parts(beasts, *c), [part::AS_IS].into(), "{c:?}");
+        }
     }
 
     /// The embedded people's asset as version 3, each body's `Bare` mesh
@@ -2143,7 +2208,7 @@ mod tests {
             let start = r.at;
             r.take(4 + joints * (28 + 48)).unwrap();
             out.extend(&ASSET[start..r.at]);
-            let bare = if version >= 3 {
+            let bare = if version == 3 {
                 let meshes: Vec<Vec<u8>> = (0..r.u8().unwrap())
                     .map(|_| {
                         r.u8().unwrap();
