@@ -8,6 +8,7 @@ lightrender: the wgpu renderer shared by lightandseek, lightandexplore, and ligh
 just check                                # every gate a commit must pass
 LIGHTRENDER_DUMP=dir cargo test --test render   # also writes the pixel tests' PNGs
 just scene                                # sample scene from the fixtures
+cargo run -p lightrender --example pngdiff -- before/ after/   # pixel diff of two renders or two dirs of them
 ```
 
 ## Layout
