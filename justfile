@@ -1,0 +1,16 @@
+# Every gate a commit must pass.
+check: test clippy wasm
+
+test:
+    cargo test --workspace
+
+clippy:
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy -p lightrender --target wasm32-unknown-unknown -- -D warnings
+
+wasm:
+    cargo check -p lightrender --target wasm32-unknown-unknown
+
+# The sample scene to a PNG, from the test fixtures.
+scene out="target/lightrender-scene.png":
+    cargo run -p lightrender --example scene -- {{out}}
