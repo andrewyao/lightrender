@@ -13,6 +13,7 @@
 //!   - `cull`    what each pass draws: frustum, fog, far twins, batching.
 //!   - `shadow`  the sun's cascaded shadow maps.
 //! - `post`    bloom, tone mapping, and the overlay, after the scene.
+//! - `scene`   helpers for building a frame: rods, aimed parts, the eased eye.
 //! - `*.wgsl`  the scene shader and the post pass, each after `tone.wgsl`.
 
 use std::fmt;
@@ -25,6 +26,7 @@ mod mesh;
 pub mod model;
 mod post;
 mod render;
+pub mod scene;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod headless;
