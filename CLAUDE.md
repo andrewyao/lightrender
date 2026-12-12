@@ -14,6 +14,7 @@ cargo run -p lightrender --example pngdiff -- before/ after/   # pixel diff of t
 ## Layout
 
 - `crates/lightrender/src/render/cull.rs` decides what each pass draws (frustum, fog, far twins, batching). `render/shadow.rs` places the cascades.
+- `docs/occlusion.md`: why there is no occlusion culling yet, the measurements, and the design for when it is needed.
 - `tests/fixture/` holds CC0 assets and their `ModelInfo` table. Unit tests, the render tests, and the example include it by path.
 
 ## Rules
