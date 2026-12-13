@@ -860,11 +860,14 @@ dependencies = [
  "axum",
  "futures",
  "futures-util",
+ "js-sys",
  "serde",
  "serde_json",
  "tokio",
  "tower-http",
  "tracing",
+ "wasm-bindgen",
+ "web-sys",
  "worker",
 ]
 

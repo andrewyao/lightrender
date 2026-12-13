@@ -10,7 +10,7 @@ test:
 clippy:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo clippy -p lightrender --target wasm32-unknown-unknown -- -D warnings
-    cargo clippy -p lightrooms --features worker --target wasm32-unknown-unknown -- -D warnings
+    cargo clippy -p lightrooms --features worker,client --target wasm32-unknown-unknown -- -D warnings
 
 wasm:
     cargo check -p lightrender --target wasm32-unknown-unknown

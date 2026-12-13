@@ -1,10 +1,13 @@
 //! lightrooms: the room shells the three games share. A game's authority
 //! implements [`Game`]; the `server` feature runs it behind tokio + axum,
-//! and the `worker` feature runs it as a Cloudflare Durable Object.
+//! and the `worker` feature runs it as a Cloudflare Durable Object. The
+//! `client` feature is the browser's side of the socket.
 //!
 //! Without features this crate does no I/O, so a game's deterministic core
 //! can depend on it for [`ConnId`], [`Step`], and the room list types.
 
+#[cfg(feature = "client")]
+pub mod client;
 pub mod directory;
 pub mod rooms;
 #[cfg(feature = "server")]
