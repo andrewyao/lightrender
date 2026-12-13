@@ -921,7 +921,16 @@ impl Renderer {
                 if self.srgb_target { 0.0 } else { 1.0 },
                 if self.post.is_some() { 1.0 } else { 0.0 },
             ],
-            clock: [scene.seconds, 0.0, 0.0, 0.0],
+            clock: [
+                scene.seconds,
+                if env.metres_per_unit.is_finite() && env.metres_per_unit > 0.0 {
+                    env.metres_per_unit
+                } else {
+                    1.0
+                },
+                0.0,
+                0.0,
+            ],
             grade: env.grade.packed(),
             lights: nearest_lights(scene.lights, view.eye),
         };

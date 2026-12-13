@@ -22,7 +22,8 @@ struct Globals {
     // Fog start, fog end, 1 when the target needs sRGB encoding here, 1 when
     // the target is HDR and the post pass tone maps.
     fog: vec4<f32>,
-    // Seconds, for water that moves.
+    // Seconds, for water that moves, then metres per world unit, which
+    // material patterns are sized in.
     clock: vec4<f32>,
     // The map's colour grade, as `grade` in tone.wgsl takes it, then the
     // rim, then vignette and grain, which only the post pass draws.
@@ -807,7 +808,8 @@ fn contact(y: f32) -> f32 {
 fn shade(in: Lit, base: vec3<f32>, ao: f32, rim: f32, textured: bool) -> vec4<f32> {
     // How much surface one pixel covers. Taken before any branch, where
     // derivatives are defined.
-    let footprint = length(fwidth(in.local));
+    let local = in.local * g.clock.y;
+    let footprint = length(fwidth(local));
     let rot = mat3x3<f32>(in.r0, in.r1, in.r2);
     let local_n = normalize(in.local_n);
     let geo = normalize(rot * local_n);
@@ -829,11 +831,11 @@ fn shade(in: Lit, base: vec3<f32>, ao: f32, rim: f32, textured: bool) -> vec4<f3
     }
     var n = geo;
     if in.material == TERRAIN {
-        let s = terrain(albedo, in.local, local_n, footprint, detail, geo.y, in.uv, in.litter);
+        let s = terrain(albedo, local, local_n, footprint, detail, geo.y, in.uv, in.litter);
         albedo = s[0];
         n = normalize(rot * s[1]);
     } else if in.material != PLAIN && !textured {
-        let s = surface(in.material, albedo, in.local, local_n, footprint, detail);
+        let s = surface(in.material, albedo, local, local_n, footprint, detail);
         albedo = s[0];
         n = normalize(rot * s[1]);
     }
@@ -841,7 +843,7 @@ fn shade(in: Lit, base: vec3<f32>, ao: f32, rim: f32, textured: bool) -> vec4<f3
     let under = select(1.0, 0.55 + 0.45 * (n.y * 0.5 + 0.5), in.material == FOLIAGE);
     var c = light(in.material, albedo, n, geo, in.world, ao * under, rim);
     if in.material == EMBER {
-        c += ember(in.local, local_n, detail);
+        c += ember(local, local_n, detail);
     }
     return vec4<f32>(finish(c, in.world), 1.0);
 }

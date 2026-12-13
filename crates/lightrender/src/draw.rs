@@ -292,6 +292,10 @@ pub struct Environment {
     /// second.
     pub fog: [f32; 2],
     pub grade: Grade,
+    /// How many metres one world unit stands for. Material patterns are
+    /// drawn at real size, so a world built at toy scale (10 units to the
+    /// metre: 0.1) still shows bricks a brick across, not a pixel.
+    pub metres_per_unit: f32,
 }
 
 impl Default for Environment {
@@ -305,6 +309,7 @@ impl Default for Environment {
             ground_material: Material::Plain,
             fog: [25.0, 90.0],
             grade: Grade::NONE,
+            metres_per_unit: 1.0,
         }
     }
 }

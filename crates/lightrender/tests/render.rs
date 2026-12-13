@@ -183,6 +183,58 @@ fn a_brick_wall_varies_across_its_face_where_a_plain_one_does_not() {
 }
 
 #[test]
+fn a_world_drawn_at_toy_scale_shows_its_bricks_when_told_its_scale() {
+    let mut off = Offscreen::new(fixture::install(), SIZE).unwrap();
+    let mut cam = OrbitCamera::new(Vec3::new(0.0, 10.0, 0.0));
+    cam.yaw = PI;
+    cam.pitch = 0.0;
+    cam.distance = 12.0;
+    let view = cam.view(off.aspect());
+    let wall = Instance::new(
+        Shape::Box,
+        Vec3::new(0.0, 10.0, 0.0),
+        Vec3::new(30.0, 20.0, 2.0),
+        0.0,
+        [0.6, 0.3, 0.2],
+    )
+    .with_material(Material::Brick);
+    let mut spread = |metres_per_unit: f32| {
+        let rgba = off.render(
+            &view,
+            &SceneDraw {
+                instances: &[wall],
+                models: &[],
+                figures: &[],
+                wedges: &[],
+                veils: &[],
+                lights: &[],
+                env: Environment {
+                    metres_per_unit,
+                    ..Environment::default()
+                },
+                seconds: 0.0,
+            },
+        );
+        let lum: Vec<f32> = (0..40)
+            .map(|i| {
+                let p = Vec3::new(-6.0 + 0.3 * i as f32, 8.0 + 0.1 * i as f32, 1.0);
+                let [r, g, b] = pixel(&rgba, &view, p);
+                f32::from(r) + f32::from(g) + f32::from(b)
+            })
+            .collect();
+        let mean = lum.iter().sum::<f32>() / lum.len() as f32;
+        lum.iter().map(|l| (l - mean).abs()).sum::<f32>() / lum.len() as f32
+    };
+    let as_metres = spread(1.0);
+    let as_toy = spread(0.1);
+    assert!(
+        as_metres < 8.0,
+        "bricks a pixel across fade out: {as_metres}"
+    );
+    assert!(as_toy > 15.0, "bricks at toy scale show: {as_toy}");
+}
+
+#[test]
 fn a_figure_wears_its_paint_shows_skin_below_its_shorts_and_shades_the_ground_behind_it() {
     use lightrender::figure::{Character, Cut, Figure, Outfit, Paint, Pose};
     let mut off = Offscreen::new(fixture::install(), SIZE).unwrap();
