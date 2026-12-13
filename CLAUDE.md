@@ -1,6 +1,9 @@
 # CLAUDE.md
 
-lightrender: the wgpu renderer shared by lightandseek, lightandexplore, and lightlifesim (sibling checkouts). Each game depends on it by git rev.
+The crates shared by lightandseek, lightandexplore, and lightlifesim (sibling checkouts). Each game depends on them by git rev.
+
+- `lightrender`: the wgpu renderer.
+- `lightrooms`: the room shells. A game's authority implements `lightrooms::Game`; feature `server` runs it behind tokio + axum, feature `worker` as Cloudflare Durable Objects. Without features it does no I/O, so a game's deterministic core depends on it for `ConnId`, `Step`, and the room list.
 
 ## Commands
 
@@ -21,6 +24,7 @@ cargo run -p lightrender --example pngdiff -- before/ after/   # pixel diff of t
 
 - **No game content.** Model enums, asset files, and bake drivers belong to the games. A game installs its assets (`assets::install`) and names models by `ModelId`. A feature one game needs goes in as data the frame carries, never as a cargo feature or a game's name.
 - **A change here is a change for three games.** Before bumping a game to a new rev, run its `just check` and compare its example PNGs.
+- **Input from the network is hostile** (lightrooms). A malformed or oversized frame, a bad room name, or a client that stops reading must give an error or a disconnect, never a panic or unbounded memory.
 - **Non-test code doesn't panic on fallible paths.** Asset bytes are untrusted: parse through `Reader` and return `BadAsset`. `expect` only for a true internal invariant, with a message saying why it holds.
 - **No `unsafe`.** The workspace sets `unsafe_code = "forbid"`.
 - **Prove it:** a bug fix lands with a test that failed before it. Fix a lint rather than `#[allow]` it; an allow carries a one-line reason.
