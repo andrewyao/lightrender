@@ -34,10 +34,13 @@ pub enum Shape {
     /// A wedge: a flat base on y = -0.5 rising to a ridge along Z at the
     /// top. Blades, cheese, roofs.
     Prism,
+    /// A box with its edges and corners rounded: cushions, toys, a
+    /// cartoon sofa. Its rounding stretches with its size.
+    Rounded,
 }
 
 impl Shape {
-    pub const ALL: [Shape; 9] = [
+    pub const ALL: [Shape; 10] = [
         Shape::Box,
         Shape::Cylinder,
         Shape::Capsule,
@@ -47,6 +50,7 @@ impl Shape {
         Shape::Ring,
         Shape::Blob,
         Shape::Prism,
+        Shape::Rounded,
     ];
 }
 

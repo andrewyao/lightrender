@@ -6,7 +6,7 @@
 use glam::{Mat4, Vec3};
 
 use super::GpuInstance;
-use super::shadow::CASCADES;
+use super::shadow::{CASCADES, SHADOW_RES};
 use crate::camera::View;
 
 /// The scene pass, then one per shadow map.
@@ -14,12 +14,16 @@ pub(crate) const PASSES: usize = 1 + CASCADES.len();
 
 /// What a pass draws: what lies inside all six of its planes, and ground
 /// cover only if `underfoot`, each thing as its far twin past `far`'s
-/// distance from its point. A plane that bounds nothing, as an endless
+/// distance from its point or where it shows smaller than `SMALL` from
+/// there. A shadow map leaves out what casts no shadow, and what reaches
+/// less than `least` across. A plane that bounds nothing, as an endless
 /// far plane does, holds everything.
 pub(crate) struct Sight {
     planes: [glam::Vec4; 6],
     underfoot: bool,
     far: Option<(Vec3, f32)>,
+    casters: bool,
+    least: f32,
 }
 
 impl Sight {
@@ -33,6 +37,8 @@ impl Sight {
             planes,
             underfoot: true,
             far: None,
+            casters: false,
+            least: 0.0,
         }
     }
 
@@ -45,18 +51,33 @@ impl Sight {
 
     /// The kind `item` draws as, if it draws at all.
     pub(crate) fn draws(&self, item: &Item) -> Option<usize> {
-        if (!self.underfoot && item.underfoot) || !self.holds(item.bound) {
+        let (center, reach) = item.bound;
+        if (!self.underfoot && item.underfoot)
+            || (self.casters && (!item.casts || reach < self.least))
+            || !self.holds(item.bound)
+        {
             return None;
         }
         Some(match self.far {
-            Some((from, beyond)) if item.bound.0.distance(from) >= beyond => item.far,
-            _ => item.kind,
+            Some((from, beyond)) => {
+                let d = center.distance(from);
+                if d >= beyond || reach < d * SMALL {
+                    item.far
+                } else {
+                    item.kind
+                }
+            }
+            None => item.kind,
         })
     }
 }
 
 /// How far from the eye a tree draws as its far twin.
 pub(crate) const FAR: f32 = 35.0;
+/// A thing whose reach is less than this share of its distance from the
+/// eye draws as its far twin wherever it is: about 30 pixels across on a
+/// 1080-line screen, where a ball's 12 sides still look round.
+pub(crate) const SMALL: f32 = 0.03;
 
 /// The scene pass's sight, then each shadow map's. Past the finest map,
 /// shadows are coarse enough that ground cover casts none and trees cast
@@ -67,13 +88,25 @@ pub(crate) fn sights(view: &View, suns: &[Mat4; CASCADES.len()]) -> [Sight; PASS
             far: Some((view.eye, FAR)),
             ..Sight::of(view.view_proj())
         },
-        1 => Sight::of(suns[0]),
+        1 => Sight {
+            casters: true,
+            least: texel(0),
+            ..Sight::of(suns[0])
+        },
         _ => Sight {
             underfoot: false,
             far: Some((view.eye, 0.0)),
+            casters: true,
+            least: texel(p - 1),
             ..Sight::of(suns[p - 1])
         },
     })
+}
+
+/// The width of one texel of shadow map `i`: a caster narrower casts
+/// next to nothing in it.
+fn texel(i: usize) -> f32 {
+    2.0 * CASCADES[i] / SHADOW_RES as f32
 }
 
 /// One instance or model on its way to the GPU.
@@ -87,6 +120,8 @@ pub(crate) struct Item {
     pub bound: (Vec3, f32),
     /// Whether it is ground cover.
     pub underfoot: bool,
+    /// Whether it casts a shadow: a light does not.
+    pub casts: bool,
 }
 
 /// `items` into `staging`: pass by pass and, within a pass, kind by kind,
@@ -171,6 +206,7 @@ mod tests {
             far: kind,
             bound: (Vec3::new(0.0, 0.2, 2.0), 0.3),
             underfoot,
+            casts: true,
         };
         let items = [at(0, true), at(1, false)];
         let runs = sort_into_runs(&mut Vec::new(), &sights(&view, &suns), &items, 2);
@@ -191,10 +227,54 @@ mod tests {
             far: 1,
             bound: (view.eye + ahead * d, 5.0),
             underfoot: false,
+            casts: true,
         };
         let near = sort_into_runs(&mut Vec::new(), &sights(&view, &suns), &[tree(8.0)], 2);
         assert_eq!(near, [[1, 0], [1, 0], [0, 1], [0, 1]]);
         let far = sort_into_runs(&mut Vec::new(), &sights(&view, &suns), &[tree(60.0)], 2);
         assert_eq!(far[0], [0, 1]);
+    }
+
+    /// A bauble at arm's length draws fine; the same bauble across the
+    /// room shows small and draws coarse, while a sofa as far off is big
+    /// enough to keep its detail.
+    #[test]
+    fn a_small_thing_draws_coarse_where_it_shows_small() {
+        let view = FollowCamera::new(Vec3::new(0.0, 1.0, 0.0), 0.0).view(1.5);
+        let ahead = view.view.inverse().transform_vector3(Vec3::NEG_Z);
+        let suns = CASCADES.map(|half| sun_view_proj(&view, SUN, half, 0.0));
+        let at = |d: f32, reach: f32| Item {
+            gpu: [0.0; 20],
+            kind: 0,
+            far: 1,
+            bound: (view.eye + ahead * d, reach),
+            underfoot: false,
+            casts: true,
+        };
+        let scene =
+            |item| sort_into_runs(&mut Vec::new(), &sights(&view, &suns), &[item], 2)[0].clone();
+        assert_eq!(scene(at(3.0, 0.3)), [1, 0], "a bauble near");
+        assert_eq!(scene(at(25.0, 0.3)), [0, 1], "a bauble far");
+        assert_eq!(scene(at(25.0, 3.0)), [1, 0], "a sofa as far");
+    }
+
+    /// A light shows but casts no shadow, and a crumb too small for a
+    /// shadow map's texels casts into none of the wider maps.
+    #[test]
+    fn a_light_and_a_crumb_cast_no_shadow() {
+        let view = FollowCamera::new(Vec3::new(0.0, 1.0, 0.0), 0.0).view(1.5);
+        let suns = CASCADES.map(|half| sun_view_proj(&view, SUN, half, 0.0));
+        let at = |reach: f32, casts| Item {
+            gpu: [0.0; 20],
+            kind: 0,
+            far: 0,
+            bound: (Vec3::new(0.0, 0.5, 2.0), reach),
+            underfoot: false,
+            casts,
+        };
+        let runs = |item| sort_into_runs(&mut Vec::new(), &sights(&view, &suns), &[item], 1);
+        assert_eq!(runs(at(0.3, false)), [[1], [0], [0], [0]], "a light");
+        assert_eq!(runs(at(0.3, true)), [[1], [1], [1], [1]], "a stone");
+        assert_eq!(runs(at(0.02, true)), [[1], [1], [0], [0]], "a crumb");
     }
 }

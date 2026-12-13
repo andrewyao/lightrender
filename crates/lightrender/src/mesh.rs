@@ -29,18 +29,65 @@ pub struct MeshData {
     pub indices: Vec<u16>,
 }
 
-/// Sides round a smooth lathed shape.
-const SEGMENTS: usize = 32;
-/// Sides round a cylinder or cone: posts, towers, and walls of logs, of
-/// which a town has hundreds.
-const SIDES: usize = 16;
-const RINGS: usize = 16;
+/// How finely a shape is cut: `Fine` where it shows large, `Coarse` where
+/// it shows small, and in the wider shadow maps.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Detail {
+    Fine,
+    Coarse,
+}
 
-pub fn build(shape: Shape) -> MeshData {
+impl Detail {
+    pub const ALL: [Detail; 2] = [Detail::Fine, Detail::Coarse];
+
+    /// Sides round a smooth lathed shape.
+    fn segments(self) -> usize {
+        match self {
+            Detail::Fine => 32,
+            Detail::Coarse => 12,
+        }
+    }
+
+    /// Sides round a cylinder or cone: posts, towers, and walls of logs, of
+    /// which a town has hundreds.
+    fn sides(self) -> usize {
+        match self {
+            Detail::Fine => 16,
+            Detail::Coarse => 8,
+        }
+    }
+
+    /// Bands from pole to pole of a sphere.
+    fn rings(self) -> usize {
+        match self {
+            Detail::Fine => 16,
+            Detail::Coarse => 8,
+        }
+    }
+
+    /// Times the blob's icosahedron is split.
+    fn subdivisions(self) -> usize {
+        match self {
+            Detail::Fine => 2,
+            Detail::Coarse => 1,
+        }
+    }
+
+    /// Steps round each quarter of a rounded box's edge.
+    fn bevel(self) -> usize {
+        match self {
+            Detail::Fine => 3,
+            Detail::Coarse => 1,
+        }
+    }
+}
+
+pub fn build(shape: Shape, detail: Detail) -> MeshData {
+    let (segments, sides, rings) = (detail.segments(), detail.sides(), detail.rings());
     match shape {
         Shape::Box => cube(),
         Shape::Cylinder => lathe(
-            SIDES,
+            sides,
             &[
                 [0.0, 0.5, 0.0, 1.0],
                 [0.5, 0.5, 0.0, 1.0],
@@ -50,17 +97,17 @@ pub fn build(shape: Shape) -> MeshData {
                 [0.0, -0.5, 0.0, -1.0],
             ],
         ),
-        Shape::Sphere => lathe(SEGMENTS, &arc(0.0, PI, RINGS, 0.0)),
+        Shape::Sphere => lathe(segments, &arc(0.0, PI, rings, 0.0)),
         Shape::Capsule => {
-            let mut profile = arc(0.0, FRAC_PI_2, RINGS / 2, 0.5);
-            profile.extend(arc(FRAC_PI_2, PI, RINGS / 2, -0.5));
-            lathe(SEGMENTS, &profile)
+            let mut profile = arc(0.0, FRAC_PI_2, rings / 2, 0.5);
+            profile.extend(arc(FRAC_PI_2, PI, rings / 2, -0.5));
+            lathe(segments, &profile)
         }
         Shape::Cone => {
             // The slant's outward normal: (height, radius) normalised.
             let (nr, ny) = (1.0 / 1.25f32.sqrt(), 0.5 / 1.25f32.sqrt());
             lathe(
-                SIDES,
+                sides,
                 &[
                     [0.0, 0.5, nr, ny],
                     [0.5, -0.5, nr, ny],
@@ -69,10 +116,11 @@ pub fn build(shape: Shape) -> MeshData {
                 ],
             )
         }
-        Shape::Torus => ring(TORUS_RING, TORUS_TUBE),
-        Shape::Ring => ring(RING_RING, RING_TUBE),
-        Shape::Blob => blob(),
+        Shape::Torus => ring(segments, rings * 2, TORUS_RING, TORUS_TUBE),
+        Shape::Ring => ring(segments, rings, RING_RING, RING_TUBE),
+        Shape::Blob => blob(detail.subdivisions()),
         Shape::Prism => prism(),
+        Shape::Rounded => rounded(detail.bevel()),
     }
 }
 
@@ -83,23 +131,23 @@ const TORUS_TUBE: f32 = 0.15;
 const RING_RING: f32 = 0.46;
 const RING_TUBE: f32 = 0.04;
 
-/// A tube of radius `tube` swept around a circle of radius `radius`.
-fn ring(radius: f32, tube: f32) -> MeshData {
+/// A tube of radius `tube` swept around a circle of radius `radius`, in
+/// `segments` sides round the circle and `steps` round the tube.
+fn ring(segments: usize, steps: usize, radius: f32, tube: f32) -> MeshData {
     lathe(
-        SEGMENTS,
-        &(0..=RINGS * 2)
+        segments,
+        &(0..=steps)
             .map(|i| {
-                let t = i as f32 / (RINGS * 2) as f32 * TAU;
+                let t = i as f32 / steps as f32 * TAU;
                 let (s, c) = t.sin_cos();
                 [radius + tube * s, tube * c, s, c]
             })
             .collect::<Vec<_>>(),
     )
 }
-const BLOB_SUBDIVISIONS: usize = 2;
-
-/// A lumpy ball no more than 0.5 from the centre anywhere.
-fn blob() -> MeshData {
+/// A lumpy ball no more than 0.5 from the centre anywhere, its icosahedron
+/// split `subdivisions` times.
+fn blob(subdivisions: usize) -> MeshData {
     let t = (1.0 + 5f32.sqrt()) / 2.0;
     let mut points: Vec<Vec3> = [
         [-1.0, t, 0.0],
@@ -139,7 +187,7 @@ fn blob() -> MeshData {
         [8, 6, 7],
         [9, 8, 1],
     ];
-    for _ in 0..BLOB_SUBDIVISIONS {
+    for _ in 0..subdivisions {
         let mut middles: BTreeMap<(u16, u16), u16> = BTreeMap::new();
         let mut middle = |a: u16, b: u16, points: &mut Vec<Vec3>| {
             *middles.entry((a.min(b), a.max(b))).or_insert_with(|| {
@@ -271,6 +319,61 @@ fn lathe(segments: usize, profile: &[[f32; 4]]) -> MeshData {
     MeshData { vertices, indices }
 }
 
+/// How far in from each face a rounded box's edges start to curve.
+const ROUNDING: f32 = 0.18;
+
+/// A box whose edges and corners are rounded over `ROUNDING`, each quarter
+/// round in `steps` steps. Each face is a grid on the cube, every point
+/// pushed out from the box `ROUNDING` smaller to `ROUNDING` from it, so
+/// faces meet on shared points and normals.
+fn rounded(steps: usize) -> MeshData {
+    let inner = 0.5 - ROUNDING;
+    // Spaced so the round turns by equal angles.
+    let band: Vec<f32> = (0..=steps)
+        .map(|i| {
+            let t = (1.0 - i as f32 / steps as f32) * std::f32::consts::FRAC_PI_4;
+            0.5 - ROUNDING * (1.0 - t.tan())
+        })
+        .collect();
+    let mut along: Vec<f32> = band.iter().map(|&u| -u).collect();
+    along.extend(band.iter().rev().copied());
+    let n = along.len();
+    let mut vertices = Vec::with_capacity(6 * n * n);
+    let mut indices = Vec::with_capacity(6 * 6 * (n - 1) * (n - 1));
+    for axis in 0..3 {
+        for sign in [-1.0f32, 1.0] {
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let base = vertices.len() as u16;
+            for &a in &along {
+                for &b in &along {
+                    let mut p = Vec3::ZERO;
+                    p[axis] = 0.5 * sign;
+                    p[u] = a;
+                    p[v] = b;
+                    let core = p.clamp(Vec3::splat(-inner), Vec3::splat(inner));
+                    let out = (p - core).normalize();
+                    vertices.push(vertex((core + out * ROUNDING).to_array(), out.to_array()));
+                }
+            }
+            let row = n as u16;
+            for i in 0..row - 1 {
+                for j in 0..row - 1 {
+                    let (a, b) = (base + i * row + j, base + i * row + j + 1);
+                    let (c, d) = (a + row, b + row);
+                    // u x v points along +axis, so a face on the minus
+                    // side winds the other way.
+                    if sign > 0.0 {
+                        indices.extend([a, c, d, a, d, b]);
+                    } else {
+                        indices.extend([a, d, c, a, b, d]);
+                    }
+                }
+            }
+        }
+    }
+    MeshData { vertices, indices }
+}
+
 fn cube() -> MeshData {
     let mut vertices = Vec::with_capacity(24);
     let mut indices = Vec::with_capacity(36);
@@ -395,8 +498,8 @@ mod tests {
     /// Back-face culling depends on it, and so does lighting.
     #[test]
     fn every_triangle_winds_counter_clockwise_seen_from_outside() {
-        for shape in Shape::ALL {
-            let m = build(shape);
+        for (shape, detail) in every_mesh() {
+            let m = build(shape, detail);
             let mut real = 0;
             for t in m.indices.chunks(3) {
                 let [a, b, c] = [0, 1, 2].map(|i| pos(&m.vertices[t[i] as usize]));
@@ -410,9 +513,9 @@ mod tests {
                     .iter()
                     .map(|&i| Vec3::from_slice(&m.vertices[i as usize][3..]))
                     .sum();
-                assert!(face.dot(n) > 0.0, "{shape:?} triangle {t:?}");
+                assert!(face.dot(n) > 0.0, "{shape:?} {detail:?} triangle {t:?}");
             }
-            assert!(real >= 8, "{shape:?}");
+            assert!(real >= 8, "{shape:?} {detail:?}");
         }
     }
 
@@ -426,33 +529,87 @@ mod tests {
             (Shape::Cone, Vec3::splat(0.5)),
             (Shape::Torus, Vec3::new(0.5, 0.15, 0.5)),
             (Shape::Ring, Vec3::new(0.5, 0.04, 0.5)),
+            (Shape::Rounded, Vec3::splat(0.5)),
         ] {
-            let m = build(shape);
-            let max = m.vertices.iter().map(pos).fold(Vec3::MIN, Vec3::max);
-            let min = m.vertices.iter().map(pos).fold(Vec3::MAX, Vec3::min);
-            assert!(max.abs_diff_eq(half, 1e-5), "{shape:?} max {max}");
-            assert!(min.abs_diff_eq(-half, 1e-5), "{shape:?} min {min}");
-            for v in &m.vertices {
-                assert!((Vec3::from_slice(&v[3..]).length() - 1.0).abs() < 1e-5);
+            for detail in Detail::ALL {
+                let m = build(shape, detail);
+                let max = m.vertices.iter().map(pos).fold(Vec3::MIN, Vec3::max);
+                let min = m.vertices.iter().map(pos).fold(Vec3::MAX, Vec3::min);
+                assert!(
+                    max.abs_diff_eq(half, 1e-5),
+                    "{shape:?} {detail:?} max {max}"
+                );
+                assert!(
+                    min.abs_diff_eq(-half, 1e-5),
+                    "{shape:?} {detail:?} min {min}"
+                );
+                for v in &m.vertices {
+                    assert!((Vec3::from_slice(&v[3..]).length() - 1.0).abs() < 1e-5);
+                }
             }
         }
     }
 
+    /// A coarse twin is what saves the triangles: each round shape's is
+    /// under half of its fine mesh, a ball's under a fifth.
+    #[test]
+    fn a_coarse_shape_has_a_fraction_of_its_fine_triangles() {
+        for shape in Shape::ALL {
+            let [fine, coarse] = Detail::ALL.map(|d| build(shape, d).indices.len());
+            match shape {
+                Shape::Box | Shape::Prism => assert_eq!(fine, coarse, "{shape:?}"),
+                Shape::Sphere => assert!(coarse * 5 < fine, "{shape:?} {coarse} of {fine}"),
+                _ => assert!(coarse * 2 <= fine, "{shape:?} {coarse} of {fine}"),
+            }
+        }
+    }
+
+    /// Rounded edges, but flat faces: the middle of each face is flat and
+    /// faces it, and an edge's middle leans half way between two faces.
+    #[test]
+    fn a_rounded_box_has_flat_faces_and_round_edges() {
+        let m = build(Shape::Rounded, Detail::Fine);
+        let at = |p: Vec3| {
+            m.vertices
+                .iter()
+                .find(|v| pos(v).abs_diff_eq(p, 1e-4))
+                .map(|v| Vec3::from_slice(&v[3..6]))
+        };
+        let inner = 0.5 - ROUNDING;
+        let face = at(Vec3::new(0.5, inner, inner)).expect("a face point");
+        assert!(face.abs_diff_eq(Vec3::X, 1e-5), "{face}");
+        let r = ROUNDING * std::f32::consts::FRAC_1_SQRT_2;
+        let edge = at(Vec3::new(inner + r, inner + r, inner)).expect("the edge's middle");
+        assert!(
+            edge.abs_diff_eq(Vec3::new(1.0, 1.0, 0.0).normalize(), 1e-4),
+            "{edge}"
+        );
+    }
+
+    fn every_mesh() -> impl Iterator<Item = (Shape, Detail)> {
+        Shape::ALL
+            .into_iter()
+            .flat_map(|s| Detail::ALL.map(|d| (s, d)))
+    }
+
     #[test]
     fn every_shape_lies_within_its_reach() {
-        for shape in Shape::ALL {
-            let far = build(shape)
+        for (shape, detail) in every_mesh() {
+            let far = build(shape, detail)
                 .vertices
                 .iter()
                 .map(|v| pos(v).length())
                 .fold(0.0, f32::max);
-            assert!(far <= crate::draw::SHAPE_REACH + 1e-5, "{shape:?} {far}");
+            assert!(
+                far <= crate::draw::SHAPE_REACH + 1e-5,
+                "{shape:?} {detail:?} {far}"
+            );
         }
     }
 
     #[test]
     fn the_prism_rises_from_a_flat_base_to_a_ridge() {
-        let m = build(Shape::Prism);
+        let m = build(Shape::Prism, Detail::Fine);
         let max = m.vertices.iter().map(pos).fold(Vec3::MIN, Vec3::max);
         let min = m.vertices.iter().map(pos).fold(Vec3::MAX, Vec3::min);
         assert!(max.abs_diff_eq(Vec3::splat(0.5), 1e-6), "max {max}");
@@ -465,7 +622,7 @@ mod tests {
     /// stand in for a sphere.
     #[test]
     fn the_blob_is_a_closed_lumpy_ball_within_the_unit_sphere() {
-        let m = build(Shape::Blob);
+        let m = build(Shape::Blob, Detail::Fine);
         let radii: Vec<f32> = m.vertices.iter().map(|v| pos(v).length()).collect();
         let far = radii.iter().copied().fold(0.0, f32::max);
         let near = radii.iter().copied().fold(1.0, f32::min);

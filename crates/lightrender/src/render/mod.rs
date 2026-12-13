@@ -29,6 +29,8 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The scene shader opens with the shared tone curve.
 const SCENE_WGSL: &str = concat!(include_str!("../tone.wgsl"), include_str!("../shader.wgsl"));
 const FAN_SEGMENTS: u32 = 24;
+/// Every shape fine, then every shape coarse.
+const SHAPE_KINDS: usize = 2 * Shape::ALL.len();
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
 struct Globals {
@@ -149,7 +151,9 @@ pub struct Renderer {
     figure_shadow: wgpu::RenderPipeline,
     model: wgpu::RenderPipeline,
     model_shadow: wgpu::RenderPipeline,
-    meshes: [Mesh; Shape::ALL.len()],
+    /// Each shape's fine mesh in `Shape::ALL` order, then each one's
+    /// coarse twin, `SHAPE_KINDS` in all.
+    meshes: Vec<Mesh>,
     /// Every model's vertices and indices, in `ModelId` order.
     library: Mesh,
     /// The models' texture array.
@@ -654,10 +658,14 @@ impl Renderer {
             Layer::Marking,
         );
 
-        let meshes = Shape::ALL.map(|shape| {
-            let data = mesh::build(shape);
-            Mesh::new(device, &data.vertices, &data.indices)
-        });
+        let meshes = mesh::Detail::ALL
+            .into_iter()
+            .flat_map(|detail| Shape::ALL.map(|shape| (shape, detail)))
+            .map(|(shape, detail)| {
+                let data = mesh::build(shape, detail);
+                Mesh::new(device, &data.vertices, &data.indices)
+            })
+            .collect();
         let characters: Vec<Option<(Dressed, wgpu::TextureView)>> = Character::ALL
             .iter()
             .map(|&c| dress(device, queue, c))
@@ -942,13 +950,14 @@ impl Renderer {
                 Item {
                     gpu: v,
                     kind,
-                    far: kind,
+                    far: Shape::ALL.len() + kind,
                     bound: i.bound(),
                     underfoot: false,
+                    casts: i.material != Material::Glow,
                 }
             })
             .collect();
-        let runs = sort_into_runs(&mut self.staging, &sights, &instances, Shape::ALL.len());
+        let runs = sort_into_runs(&mut self.staging, &sights, &instances, SHAPE_KINDS);
         upload(
             device,
             queue,
@@ -973,6 +982,7 @@ impl Renderer {
                     far: info.far.unwrap_or(m.model).index(),
                     bound: m.bound(),
                     underfoot: info.underfoot,
+                    casts: true,
                 })
             })
             .collect();
