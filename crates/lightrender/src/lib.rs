@@ -14,6 +14,7 @@
 //!   - `shadow`  the sun's cascaded shadow maps.
 //! - `post`    bloom, tone mapping, and the overlay, after the scene.
 //! - `scene`   helpers for building a frame: rods, aimed parts, the eased eye.
+//! - `web`     (wasm) fetching a game's asset files, apart from the wasm.
 //! - `*.wgsl`  the scene shader and the post pass, each after `tone.wgsl`.
 
 use std::fmt;
@@ -27,6 +28,8 @@ pub mod model;
 mod post;
 mod render;
 pub mod scene;
+#[cfg(target_arch = "wasm32")]
+pub mod web;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod headless;

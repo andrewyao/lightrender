@@ -861,9 +861,12 @@ version = "0.0.0"
 dependencies = [
  "bytemuck",
  "glam",
+ "js-sys",
  "naga",
  "png",
  "pollster",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
  "wgpu",
 ]
