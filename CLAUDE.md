@@ -3,6 +3,7 @@
 The crates shared by lightandseek, lightandexplore, and lightlifesim (sibling checkouts). Each game depends on them by git rev.
 
 - `lightrender`: the wgpu renderer.
+- `lightmath`: plane geometry (`Vec2`, `Footprint`, `finite`) and the seeded PCG32 `Rng` the games' deterministic cores share. No I/O, no clock, no OS randomness.
 - `lightrooms`: the room shells. A game's authority implements `lightrooms::Game`; feature `server` runs it behind tokio + axum, feature `worker` as Cloudflare Durable Objects. Without features it does no I/O, so a game's deterministic core depends on it for `ConnId`, `Step`, and the room list.
 
 ## Commands

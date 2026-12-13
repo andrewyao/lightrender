@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/lightrender", "crates/lightrooms"]
+members = ["crates/lightmath", "crates/lightrender", "crates/lightrooms"]
 
 [workspace.package]
 edition = "2024"
