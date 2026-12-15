@@ -356,6 +356,66 @@ pub enum Hands {
     Bow { raise: f32, pull: f32, fetch: f32 },
     /// A blow with what the right hand holds, `t` 0 to 1 through it.
     Stroke { kind: Stroke, t: f32 },
+    /// The arms and chest where the game puts them this frame: its own
+    /// swings, throws, and gestures, keyed and eased by the game.
+    Reach(Reach),
+}
+
+/// Where a game puts a person's arms and chest, in the figure's frame: +Z
+/// ahead, +X its left. The legs keep to the gait.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Reach {
+    /// Where each wrist is from its own shoulder, in arm lengths. `None`
+    /// leaves that arm to the gait.
+    pub left: Option<Vec3>,
+    pub right: Option<Vec3>,
+    /// Which way each elbow points as it bends.
+    pub left_elbow: Vec3,
+    pub right_elbow: Vec3,
+    /// Radians the chest turns about the spine: + brings the right
+    /// shoulder forward. The head turns half as far back.
+    pub twist: f32,
+    /// Radians the chest leans forward from the waist. The head lifts
+    /// most of the way back to look ahead.
+    pub lean: f32,
+    /// How far the hips sink, as a share of the legs' length: 0 standing,
+    /// about 0.4 a deep crouch. The knees bend forward and the feet stay
+    /// where the gait put them, flat.
+    pub crouch: f32,
+    /// Where each ankle goes, the left then the right: from where the gait
+    /// put it, in the figure's frame, in leg lengths. The knee bends
+    /// toward the way the hips face; the foot stays as it was turned, flat.
+    /// `None` leaves it where the gait (and `crouch`) put it.
+    pub feet: [Option<Vec3>; 2],
+    /// Radians the hips turn about the vertical, + as `twist`. The chest
+    /// turns with them, then `twist` further; the planted feet stay put.
+    pub hips: f32,
+    /// Radians the head turns from the way the figure faces, + as `twist`
+    /// turns: to look somewhere other than where the chest is turned, and
+    /// level, however far the chest leans. `None` leaves it half turned
+    /// back from the chest, and lifted most of the way.
+    pub look: Option<f32>,
+    /// 0 to 1: how much it has taken over from the gait.
+    pub weight: f32,
+}
+
+impl Default for Reach {
+    /// Arms left to the gait, elbows bending down and out.
+    fn default() -> Reach {
+        Reach {
+            left: None,
+            right: None,
+            left_elbow: Vec3::new(1.0, -0.6, -0.2),
+            right_elbow: STROKE_ELBOW,
+            twist: 0.0,
+            lean: 0.0,
+            crouch: 0.0,
+            feet: [None; 2],
+            hips: 0.0,
+            look: None,
+            weight: 1.0,
+        }
+    }
 }
 
 /// Where something is carried, for the hand that takes it.
@@ -538,6 +598,12 @@ pub enum Joint {
     /// Only people: the ankles.
     LeftFoot,
     RightFoot,
+    /// Only people: where the forearm starts.
+    LeftElbow,
+    RightElbow,
+    /// Only people: where the shin starts.
+    LeftKnee,
+    RightKnee,
 }
 
 /// Where `joint` of `figure` is in the world, and how it is turned, if
@@ -554,6 +620,10 @@ pub fn joint(figure: &Figure, joint: Joint) -> Option<Affine3A> {
         (Joint::RightShoulder, Some(rig)) => rig.right.upper,
         (Joint::LeftFoot, Some(rig)) => rig.legs[0].hand,
         (Joint::RightFoot, Some(rig)) => rig.legs[1].hand,
+        (Joint::LeftElbow, Some(rig)) => rig.left.lower,
+        (Joint::RightElbow, Some(rig)) => rig.right.lower,
+        (Joint::LeftKnee, Some(rig)) => rig.legs[0].lower,
+        (Joint::RightKnee, Some(rig)) => rig.legs[1].lower,
         (_, None) => return None,
     };
     f.world(figure).get(j).copied()
@@ -1555,6 +1625,7 @@ impl Figures {
                     self.draw_bow(rig, &mut out, unit(raise), unit(pull), unit(fetch));
                 }
                 Hands::Stroke { kind, t } => self.stroke(rig, &mut out, kind, unit(t)),
+                Hands::Reach(reach) => self.reach_out(rig, &mut out, reach),
             }
         }
         out
@@ -1767,6 +1838,75 @@ impl Figures {
             &[rig.chest, rig.neck, rig.right.upper, rig.right.lower],
             weight,
         );
+    }
+
+    /// Sets the chest and arms where `r` says, by its weight.
+    fn reach_out(&self, rig: Rig, locals: &mut [(Quat, Vec3); JOINTS], r: Reach) {
+        let weight = r.weight.clamp(0.0, 1.0);
+        if weight <= 0.0 {
+            return;
+        }
+        let lean = r.lean.clamp(-0.5, 1.2);
+        let twist = r.twist.clamp(-1.6, 1.6);
+        let mut full = *locals;
+        let mut joints = Vec::with_capacity(12);
+        let crouch = r.crouch.clamp(0.0, 0.6);
+        let turn = Quat::from_rotation_y(r.hips.clamp(-1.6, 1.6));
+        let feet = r.feet.map(|f| f.filter(|f| f.is_finite()));
+        let mut hips = None;
+        if crouch > 0.0 || turn != Quat::IDENTITY || feet.iter().any(Option::is_some) {
+            let before = self.posed(&full, Affine3A::IDENTITY);
+            let drop = crouch * self.length(&full, rig.legs[0]);
+            // Down in the figure's frame, as the pelvis's parent has it.
+            let down = self.parents[rig.pelvis].map_or(Vec3::NEG_Y * drop, |p| {
+                before[p].matrix3.inverse().mul_vec3(Vec3::NEG_Y * drop)
+            });
+            full[rig.pelvis].1 += down;
+            hips = Some(full[rig.pelvis].1);
+            if turn != Quat::IDENTITY {
+                self.turn(&mut full, rig.pelvis, turn);
+                joints.push(rig.pelvis);
+            }
+            for (leg, step) in rig.legs.into_iter().zip(feet) {
+                let length = self.length(&full, leg);
+                let foot =
+                    Vec3::from(before[leg.hand].translation) + step.unwrap_or(Vec3::ZERO) * length;
+                self.reach(&mut full, leg, foot, turn * Vec3::Z);
+                // The foot keeps the turn it had, flat on the ground.
+                let was = Quat::from_mat3a(&before[leg.hand].matrix3).normalize();
+                let now = self.posed(&full, Affine3A::IDENTITY)[leg.hand];
+                let now = Quat::from_mat3a(&now.matrix3).normalize();
+                self.turn(&mut full, leg.hand, (was * now.inverse()).normalize());
+                joints.extend([leg.upper, leg.lower, leg.hand]);
+            }
+        }
+        let look = r.look.filter(|a| a.is_finite()).map(|a| a.clamp(-1.7, 1.7));
+        if twist != 0.0 || lean != 0.0 || look.is_some() || turn != Quat::IDENTITY {
+            let chest = Quat::from_rotation_y(twist) * Quat::from_rotation_x(lean);
+            self.turn(&mut full, rig.chest, chest);
+            // Turns are in the figure's frame: undo the chest's and the
+            // hips', then look.
+            let neck = look.map_or(
+                Quat::from_rotation_x(-lean * 0.7) * Quat::from_rotation_y(-twist * 0.5),
+                |a| Quat::from_rotation_y(a) * (chest * turn).inverse(),
+            );
+            self.turn(&mut full, rig.neck, neck);
+            joints.extend([rig.chest, rig.neck]);
+        }
+        for (arm, hand, elbow) in [
+            (rig.left, r.left, r.left_elbow),
+            (rig.right, r.right, r.right_elbow),
+        ] {
+            if let Some(hand) = hand.filter(|h| h.is_finite()) {
+                let target = self.at(&full, arm.upper) + hand * self.length(&full, arm);
+                self.reach(&mut full, arm, target, elbow);
+                joints.extend([arm.upper, arm.lower]);
+            }
+        }
+        Self::blend(locals, &full, &joints, weight);
+        if let Some(hips) = hips {
+            locals[rig.pelvis].1 = locals[rig.pelvis].1.lerp(hips, weight);
+        }
     }
 
     /// Each joint's transform in the world for `figure`.
@@ -2000,7 +2140,237 @@ mod tests {
                 out.push(Hands::Stroke { kind, t });
             }
         }
+        for (left, right, twist, lean, weight) in [
+            (
+                Some(Vec3::new(-0.3, -0.4, 0.6)),
+                Some(Vec3::new(0.3, -0.4, 0.6)),
+                0.0,
+                0.3,
+                1.0,
+            ),
+            (None, Some(Vec3::new(-0.1, 0.95, 0.1)), -0.8, -0.1, 1.0),
+            (Some(Vec3::new(0.2, 0.9, 0.3)), None, 0.6, 0.8, 0.5),
+        ] {
+            out.push(Hands::Reach(Reach {
+                left,
+                right,
+                twist,
+                lean,
+                weight,
+                ..Reach::default()
+            }));
+        }
         out
+    }
+
+    #[test]
+    fn the_head_looks_where_it_is_asked_whatever_the_chest_does() {
+        for c in Character::HUMANS {
+            let head = |reach: Reach| {
+                let f = figure(
+                    c,
+                    Vec3::ZERO,
+                    0.0,
+                    holding(Hands::Reach(reach), Pose::default()),
+                );
+                Quat::from_mat3a(&joint(&f, Joint::Head).unwrap().matrix3).normalize()
+            };
+            let rest = head(Reach::default());
+            for (twist, look) in [(0.0, 1.2), (1.1, 1.5), (-0.8, 0.3), (0.6, -1.0)] {
+                for lean in [0.0, 0.4] {
+                    let turned = head(Reach {
+                        twist,
+                        lean,
+                        look: Some(look),
+                        ..Reach::default()
+                    }) * rest.inverse();
+                    let d = turned * Vec3::Z;
+                    let yaw = d.x.atan2(d.z);
+                    assert!(
+                        (yaw - look).abs() < 0.08,
+                        "{c:?} twist {twist} lean {lean} look {look}: the head turned {yaw}"
+                    );
+                    assert!(
+                        d.y.abs() < 0.12,
+                        "{c:?} lean {lean}: the gaze is level, not {}",
+                        d.y
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_crouch_lowers_the_hips_and_keeps_the_feet_planted() {
+        for c in Character::HUMANS {
+            let at = |crouch: f32, j: Joint| {
+                let hands = Hands::Reach(Reach {
+                    crouch,
+                    ..Reach::default()
+                });
+                own(c, 0.8, Pose::default(), hands, j)
+            };
+            let (hips, low) = (at(0.0, Joint::Hips), at(0.35, Joint::Hips));
+            assert!(
+                low.y < hips.y - 0.08,
+                "{c:?} the hips sink: {hips} to {low}"
+            );
+            for foot in [Joint::LeftFoot, Joint::RightFoot] {
+                let (a, b) = (at(0.0, foot), at(0.35, foot));
+                assert!(a.distance(b) < 0.01, "{c:?} {foot:?} stays put: {a} to {b}");
+            }
+            let head = (at(0.0, Joint::Head), at(0.35, Joint::Head));
+            assert!(
+                head.1.y < head.0.y - 0.08,
+                "{c:?} the head comes down with it"
+            );
+        }
+    }
+
+    #[test]
+    fn a_foot_goes_where_it_is_asked_and_the_knee_bends_forward() {
+        for c in Character::HUMANS {
+            let at = |r: Reach, j: Joint| own(c, 0.8, Pose::default(), Hands::Reach(r), j);
+            let still = Reach::default();
+            let stride = Reach {
+                feet: [
+                    Some(Vec3::new(0.0, 0.0, 0.5)),
+                    Some(Vec3::new(0.0, 0.0, -0.2)),
+                ],
+                crouch: 0.15,
+                ..Reach::default()
+            };
+            let leg = at(still, Joint::Hips).y - at(still, Joint::LeftFoot).y;
+            for (foot, knee, along) in [
+                (Joint::LeftFoot, Joint::LeftKnee, 0.5),
+                (Joint::RightFoot, Joint::RightKnee, -0.2),
+            ] {
+                let (a, b) = (at(still, foot), at(stride, foot));
+                let moved = (b - a) / leg;
+                assert!(
+                    (moved.z - along).abs() < 0.08 && moved.y.abs() < 0.05,
+                    "{c:?} {foot:?} moved {moved}, not {along} ahead"
+                );
+                let (hips, k, f) = (at(stride, Joint::Hips), at(stride, knee), b);
+                let line = hips.lerp(f, ((k.y - hips.y) / (f.y - hips.y)).clamp(0.0, 1.0));
+                assert!(
+                    k.z > line.z - 0.01,
+                    "{c:?} {knee:?} bends forward: {k} by {line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_hips_turn_and_the_planted_feet_stay() {
+        for c in Character::HUMANS {
+            let at = |r: Reach, j: Joint| own(c, 0.8, Pose::default(), Hands::Reach(r), j);
+            let still = Reach::default();
+            let turned = Reach {
+                hips: 0.6,
+                ..Reach::default()
+            };
+            let across = |r: Reach| at(r, Joint::LeftShoulder) - at(r, Joint::RightShoulder);
+            let (a, b) = (across(still), across(turned));
+            let by = a.z.atan2(a.x) - b.z.atan2(b.x);
+            assert!((by - 0.6).abs() < 0.12, "{c:?} the shoulders turned {by}");
+            for foot in [Joint::LeftFoot, Joint::RightFoot] {
+                let (a, b) = (at(still, foot), at(turned, foot));
+                assert!(a.distance(b) < 0.01, "{c:?} {foot:?} stays put: {a} to {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn knees_and_elbows_sit_partway_down_each_limb() {
+        for c in Character::HUMANS {
+            let at = |j: Joint| {
+                let hands = Hands::Reach(Reach {
+                    crouch: 0.3,
+                    ..Reach::default()
+                });
+                own(c, 0.8, Pose::default(), hands, j)
+            };
+            let hips = at(Joint::Hips);
+            for (top, mid, end) in [
+                (Joint::LeftShoulder, Joint::LeftElbow, Joint::LeftHand),
+                (Joint::RightShoulder, Joint::RightElbow, Joint::RightHand),
+                (Joint::Hips, Joint::LeftKnee, Joint::LeftFoot),
+                (Joint::Hips, Joint::RightKnee, Joint::RightFoot),
+            ] {
+                let (a, m, b) = (at(top), at(mid), at(end));
+                assert!(
+                    m.y < a.y && m.y > b.y,
+                    "{c:?} {mid:?} is between {top:?} and {end:?}: {a} {m} {b}"
+                );
+            }
+            for (knee, foot) in [
+                (Joint::LeftKnee, Joint::LeftFoot),
+                (Joint::RightKnee, Joint::RightFoot),
+            ] {
+                let (k, f) = (at(knee), at(foot));
+                assert!(
+                    k.z > f.z.min(hips.z) - 0.02,
+                    "{c:?} {knee:?} bends forward: {k} over {f}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_reach_puts_each_hand_where_it_asks() {
+        for c in Character::HUMANS {
+            for gait in [Pose::default(), walking(0.3, 2.0)] {
+                let at = |h: Hands, j: Joint| own(c, 0.5, gait, h, j);
+                let shoulders = (
+                    at(Hands::Free, Joint::LeftShoulder),
+                    at(Hands::Free, Joint::RightShoulder),
+                );
+                let up = Hands::Reach(Reach {
+                    right: Some(Vec3::new(-0.1, 0.95, 0.1)),
+                    ..Reach::default()
+                });
+                let hand = at(up, Joint::RightHand);
+                let head = at(Hands::Free, Joint::Head);
+                assert!(
+                    hand.y > head.y,
+                    "{c:?} the right hand goes up over the head: {hand}, shoulder {}, head {head}",
+                    shoulders.1
+                );
+                assert_eq!(
+                    at(up, Joint::LeftHand),
+                    at(Hands::Free, Joint::LeftHand),
+                    "{c:?} the left arm keeps the gait"
+                );
+                let ahead = Hands::Reach(Reach {
+                    left: Some(Vec3::new(-0.35, -0.3, 0.8)),
+                    right: Some(Vec3::new(0.35, -0.3, 0.8)),
+                    ..Reach::default()
+                });
+                let (l, r) = (at(ahead, Joint::LeftHand), at(ahead, Joint::RightHand));
+                let arm = shoulders.1.distance(at(Hands::Free, Joint::RightHand));
+                assert!(
+                    l.z > shoulders.0.z + arm * 0.4 && r.z > shoulders.1.z + arm * 0.4,
+                    "{c:?} both out ahead: {l} {r}, arm {arm}, shoulders {shoulders:?}"
+                );
+                assert!(
+                    l.distance(r) < shoulders.0.distance(shoulders.1) * 0.6,
+                    "{c:?} brought together, as on a handle: {l} {r}"
+                );
+                let none = Hands::Reach(Reach {
+                    weight: 0.0,
+                    ..match ahead {
+                        Hands::Reach(r) => r,
+                        _ => unreachable!(),
+                    }
+                });
+                assert_eq!(
+                    at(none, Joint::RightHand),
+                    at(Hands::Free, Joint::RightHand),
+                    "{c:?} weight 0 is the gait"
+                );
+            }
+        }
     }
 
     fn phases() -> impl Iterator<Item = f32> {
