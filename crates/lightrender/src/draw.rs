@@ -92,6 +92,11 @@ impl Material {
     }
 }
 
+/// The shader numbers an instance's material and its surface slot as one
+/// id: the material's, plus `CUSTOM_BASE` times one more than the slot. The
+/// built-in ids all lie below it.
+pub(crate) const CUSTOM_BASE: u16 = 32;
+
 /// One opaque, lit shape.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Instance {
@@ -100,6 +105,11 @@ pub struct Instance {
     pub model: Mat4,
     pub color: [f32; 3],
     pub material: Material,
+    /// The game's own surface that draws it, by slot: the `custom_surface`
+    /// it installs (`Assets::surfaces`) colours it, and `material` gives
+    /// the grain and the light over that colour. `None` draws `material`
+    /// alone, as does any slot when the game installs no surfaces.
+    pub surface: Option<u8>,
 }
 
 impl Instance {
@@ -111,11 +121,29 @@ impl Instance {
             model: Mat4::from_scale_rotation_translation(size, Quat::from_rotation_y(yaw), center),
             color,
             material: Material::Plain,
+            surface: None,
         }
     }
 
     pub fn with_material(self, material: Material) -> Instance {
         Instance { material, ..self }
+    }
+
+    /// Drawn by the game's surface in `slot` (see `surface`).
+    pub fn with_surface(self, slot: u8) -> Instance {
+        Instance {
+            surface: Some(slot),
+            ..self
+        }
+    }
+
+    /// The id the shader switches on: its material's, and its surface's if
+    /// it has one (see `CUSTOM_BASE`).
+    pub(crate) fn shader_id(&self) -> f32 {
+        let custom = self
+            .surface
+            .map_or(0, |slot| CUSTOM_BASE * (u16::from(slot) + 1));
+        f32::from(u16::from(self.material as u8) + custom)
     }
 
     /// Whether fog hides it and its shadow, so drawing it changes nothing.

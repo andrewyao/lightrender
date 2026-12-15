@@ -15,6 +15,8 @@ pub const FIGURES: &[u8] = include_bytes!("figures.bin");
 pub const FIGURES_V1: &[u8] = include_bytes!("figures-v1.bin");
 pub const BEASTS: &[u8] = include_bytes!("beasts.bin");
 pub const PROPS: &[u8] = include_bytes!("props.bin");
+/// Custom surfaces, as a game installs them (`Assets::surfaces`).
+pub const SURFACES: &str = include_str!("surfaces.wgsl");
 
 /// Three variants of each of three trees, then each's far twin.
 const TREES: usize = 9;
@@ -91,6 +93,7 @@ pub fn install_with(figures: &[u8]) -> assets::Installed {
         beasts: BEASTS,
         models: &[PROPS],
         info: &MODELS,
+        surfaces: None,
     })
     .expect("the fixtures parse")
 }

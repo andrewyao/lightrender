@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::figure::{BadAsset, Figures};
 use crate::model::{Library, ModelInfo};
+use crate::render;
 
 /// A game's assets.
 #[derive(Clone, Copy, Debug)]
@@ -20,12 +21,21 @@ pub struct Assets<'a> {
     /// What the renderer must know of each of those models, in the same
     /// order.
     pub info: &'a [ModelInfo],
+    /// WGSL defining `fn custom_surface(s: CustomIn) -> CustomOut`, which
+    /// colours every instance with a surface (`Instance::surface`);
+    /// `custom.wgsl` is the contract it is written against. `None` draws
+    /// each as its material alone. `install` compiles it into the scene
+    /// shader, as WebGL2 would too, and refuses it with
+    /// `BadAsset::Surfaces` if it fails.
+    pub surfaces: Option<&'a str>,
 }
 
 pub(crate) struct Loaded {
     pub figures: Arc<Figures>,
     pub beasts: Vec<Arc<Figures>>,
     pub library: Library,
+    /// The game's `custom_surface`, checked.
+    pub surfaces: Option<String>,
 }
 
 static LOADED: OnceLock<Loaded> = OnceLock::new();
@@ -51,7 +61,15 @@ fn parse(assets: Assets<'_>) -> Result<Loaded, BadAsset> {
             .map(Arc::new)
             .collect(),
         library: Library::load(assets.models, assets.info)?,
+        surfaces: assets.surfaces.map(surfaces).transpose()?,
     })
+}
+
+/// The game's surfaces, if the scene shader compiles with them.
+fn surfaces(source: &str) -> Result<String, BadAsset> {
+    render::translate_to_glsl_es_300(&render::scene_wgsl(Some(source)))
+        .map_err(BadAsset::Surfaces)?;
+    Ok(source.to_owned())
 }
 
 #[cfg(not(test))]
@@ -67,4 +85,38 @@ pub(crate) fn loaded() -> &'static Loaded {
 pub(crate) fn loaded() -> &'static Loaded {
     crate::fixture::install();
     LOADED.get().expect("just installed")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::surfaces;
+    use crate::figure::BadAsset;
+
+    #[test]
+    fn surfaces_that_compile_are_kept() {
+        let source = crate::fixture::SURFACES;
+        assert_eq!(surfaces(source), Ok(source.to_owned()));
+    }
+
+    #[test]
+    fn surfaces_that_do_not_compile_are_a_bad_asset() {
+        for source in [
+            "fn custom_surface(s: CustomIn) -> CustomOut { return; ",
+            // No `custom_surface` for the scene to call.
+            "fn custom_other(s: CustomIn) -> CustomOut { return CustomOut(s.base, s.n, 0.0); }",
+            // The wrong type back.
+            "fn custom_surface(s: CustomIn) -> vec3<f32> { return s.base; }",
+            // A name the scene shader already holds.
+            "fn hash(p: vec2<i32>) -> f32 { return 0.0; }\n\
+             fn custom_surface(s: CustomIn) -> CustomOut {\n\
+                 return CustomOut(s.base, vec3<f32>(0.0), 0.0);\n\
+             }",
+        ] {
+            let got = surfaces(source);
+            assert!(
+                matches!(&got, Err(BadAsset::Surfaces(why)) if !why.is_empty()),
+                "{source}: {got:?}"
+            );
+        }
+    }
 }

@@ -16,6 +16,14 @@
 //! - `scene`   helpers for building a frame: rods, aimed parts, the eased eye.
 //! - `web`     (wasm) fetching a game's asset files, apart from the wasm.
 //! - `*.wgsl`  the scene shader and the post pass, each after `tone.wgsl`.
+//!   - `custom.wgsl` the contract for a game's own surfaces.
+//!
+//! A game may colour some instances itself: it installs WGSL defining
+//! `custom_surface` (`assets::Assets::surfaces`), written against
+//! `custom.wgsl`, and gives those instances a surface slot
+//! (`Instance::with_surface`). Its function says each point's colour,
+//! glow, and sheen; the instance's material still lays its grain and light
+//! over them, and the renderer shadows, fogs, and tone maps them.
 
 use std::fmt;
 

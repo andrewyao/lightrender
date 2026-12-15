@@ -106,7 +106,8 @@ struct Lit {
     // How thickly fallen leaves lie on land; unused elsewhere.
     @location(10) litter: f32,
     // A person's vertex where its bind pose puts it, for where its clothes
-    // end; unused elsewhere. A person's part is in `layer`.
+    // end; an instance's size, for its surface; unused elsewhere. A
+    // person's part is in `layer`.
     @location(11) bind: vec3<f32>,
 };
 
@@ -140,6 +141,7 @@ fn vs_solid(
     // Land carries its distance from the nearest road here.
     out.uv = ground.xy;
     out.litter = ground.z;
+    out.bind = s;
     return out;
 }
 
@@ -815,6 +817,17 @@ fn shade(in: Lit, base: vec3<f32>, ao: f32, rim: f32, textured: bool) -> vec4<f3
     let geo = normalize(rot * local_n);
     // fwidth sums both screen axes, so a pixel spans about half the footprint.
     let detail = 1.0 - smoothstep(1.0, 3.0, footprint / feature(in.material));
+    if in.material >= CUSTOM_BASE {
+        let material = in.material % CUSTOM_BASE;
+        let centre = in.world - rot * in.local;
+        let s = custom_surface(CustomIn(in.material / CUSTOM_BASE - 1u, material, base, local, local_n, in.bind * g.clock.y, footprint, detail, centre));
+        let grain = 1.0 - smoothstep(1.0, 3.0, footprint / feature(material));
+        let wall = surface(material, s.albedo, local, local_n, footprint, grain);
+        var c = light(material, wall[0], normalize(rot * wall[1]), geo, in.world, ao, rim);
+        let v = normalize(g.eye.xyz - in.world);
+        c += s.mirror * sky_along(reflect(-v, geo), 0.0);
+        return vec4<f32>(finish(c + s.emit, in.world), 1.0);
+    }
     if in.material == GLOW {
         let f = smoothstep(g.fog.x, g.fog.y, distance(in.world, g.eye.xyz)) * GLOW_FOG;
         let c = mix(base * GLOW_GAIN, fog_color(in.world, f), f);
@@ -879,7 +892,7 @@ fn finish(c: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fs_lit(in: Lit) -> @location(0) vec4<f32> {
     // The land is the ground `contact` measures from, not something on it.
-    let ao = select(contact(in.world.y), 1.0, in.material == TERRAIN);
+    let ao = select(contact(in.world.y), 1.0, in.material % CUSTOM_BASE == TERRAIN);
     return shade(in, in.color, ao, 0.0, false);
 }
 

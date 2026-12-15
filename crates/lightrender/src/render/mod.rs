@@ -11,7 +11,7 @@ use wgpu::util::DeviceExt;
 
 use glam::{Mat4, Vec3};
 
-use crate::assets::Installed;
+use crate::assets::{self, Installed};
 use crate::camera::View;
 use crate::draw::{MAX_LIGHTS, Material, PointLight, SceneDraw, Shape, Terrain};
 use crate::figure::{self, Character, Figure, JOINTS, Outfit, SkinVertex};
@@ -26,9 +26,64 @@ use cull::{Item, PASSES, sights, sort_into_runs};
 use shadow::{CASCADES, SHADOW_RES, sun_view_proj};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// The scene shader opens with the shared tone curve.
-const SCENE_WGSL: &str = concat!(include_str!("../tone.wgsl"), include_str!("../shader.wgsl"));
+/// What an instance's surface draws when the game installs none: its
+/// colour, so it shows as its material alone.
+const DEFAULT_SURFACE: &str = "
+fn custom_surface(s: CustomIn) -> CustomOut {
+    return CustomOut(s.base, vec3<f32>(0.0), 0.0);
+}
+";
 const FAN_SEGMENTS: u32 = 24;
+
+/// The scene shader: the shared tone curve, the scene, the custom-surface
+/// contract, then the game's `custom_surface` (or the default's).
+pub(crate) fn scene_wgsl(surfaces: Option<&str>) -> String {
+    [
+        include_str!("../tone.wgsl"),
+        include_str!("../shader.wgsl"),
+        include_str!("../custom.wgsl"),
+        surfaces.unwrap_or(DEFAULT_SURFACE),
+    ]
+    .concat()
+}
+
+/// Parses and validates WGSL `source`, then writes each of its entry
+/// points as GLSL ES 3.00, which the browser's WebGL2 fallback runs and
+/// the native adapter never does. Returns how many entry points it has, or
+/// naga's account of what is wrong.
+pub(crate) fn translate_to_glsl_es_300(source: &str) -> Result<usize, String> {
+    use naga::back::glsl;
+    let module = naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .map_err(|e| e.emit_to_string(source))?;
+    let options = glsl::Options {
+        version: glsl::Version::new_gles(300),
+        ..Default::default()
+    };
+    for ep in &module.entry_points {
+        let pipeline = glsl::PipelineOptions {
+            shader_stage: ep.stage,
+            entry_point: ep.name.clone(),
+            multiview: None,
+        };
+        let mut out = String::new();
+        glsl::Writer::new(
+            &mut out,
+            &module,
+            &info,
+            &options,
+            &pipeline,
+            naga::proc::BoundsCheckPolicies::default(),
+        )
+        .and_then(|mut w| w.write())
+        .map_err(|e| format!("{}: {e}", ep.name))?;
+    }
+    Ok(module.entry_points.len())
+}
 /// Every shape fine, then every shape coarse.
 const SHAPE_KINDS: usize = 2 * Shape::ALL.len();
 #[repr(C)]
@@ -200,7 +255,9 @@ impl Renderer {
         let post = hdr.then(|| Post::new(device, output));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene"),
-            source: wgpu::ShaderSource::Wgsl(SCENE_WGSL.into()),
+            source: wgpu::ShaderSource::Wgsl(
+                scene_wgsl(assets::loaded().surfaces.as_deref()).into(),
+            ),
         });
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
@@ -954,7 +1011,7 @@ impl Renderer {
             .map(|i| {
                 let mut v = [0.0; 20];
                 v[..16].copy_from_slice(&i.model.to_cols_array());
-                v[16..].copy_from_slice(&linear4(i.color, i.material.id()));
+                v[16..].copy_from_slice(&linear4(i.color, i.shader_id()));
                 let kind = i.shape as usize;
                 Item {
                     gpu: v,
@@ -1629,11 +1686,10 @@ fn linear4(rgb: [f32; 3], alpha: f32) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use glam::Vec3;
-    use naga::back::glsl;
 
-    use super::{CASCADES, MAX_LIGHTS, SCENE_WGSL, nearest_lights};
+    use super::{CASCADES, MAX_LIGHTS, nearest_lights, scene_wgsl, translate_to_glsl_es_300};
     use crate::draw::PointLight;
-    use crate::draw::Shape;
+    use crate::draw::{CUSTOM_BASE, Instance, Shape};
     use crate::post::{BLOOM_WGSL, POST_WGSL};
 
     /// The renderer files each instance under its shape's place in
@@ -1647,10 +1703,11 @@ mod tests {
 
     #[test]
     fn the_shader_holds_as_many_cascades_as_the_engine_draws() {
+        let scene = scene_wgsl(None);
         let want = format!("array<mat4x4<f32>, {}>", CASCADES.len());
-        assert!(SCENE_WGSL.contains(&want), "shader lacks `{want}`");
+        assert!(scene.contains(&want), "shader lacks `{want}`");
         let want = format!("i < {}; i++", CASCADES.len());
-        assert!(SCENE_WGSL.contains(&want), "shader lacks `{want}`");
+        assert!(scene.contains(&want), "shader lacks `{want}`");
     }
 
     #[test]
@@ -1672,15 +1729,17 @@ mod tests {
 
     #[test]
     fn the_shader_holds_as_many_point_lights_as_the_engine_sends() {
+        let scene = scene_wgsl(None);
         let want = format!("lights: array<vec4<f32>, {}>", 2 * MAX_LIGHTS);
-        assert!(SCENE_WGSL.contains(&want), "shader lacks `{want}`");
+        assert!(scene.contains(&want), "shader lacks `{want}`");
         let want = format!("i < {}; i++", MAX_LIGHTS);
-        assert!(SCENE_WGSL.contains(&want), "shader lacks `{want}`");
+        assert!(scene.contains(&want), "shader lacks `{want}`");
     }
 
     #[test]
     fn the_shader_numbers_every_part_as_the_engine_does() {
         use crate::figure::part;
+        let scene = scene_wgsl(None);
         for (name, code) in [
             ("AS_IS", part::AS_IS),
             ("BODY", part::BODY),
@@ -1689,7 +1748,7 @@ mod tests {
             ("HAIR", part::HAIR),
         ] {
             let want = format!("const PART_{name}: u32 = {code}u;");
-            assert!(SCENE_WGSL.contains(&want), "shader lacks `{want}`");
+            assert!(scene.contains(&want), "shader lacks `{want}`");
         }
     }
 
@@ -1719,6 +1778,22 @@ mod tests {
             let want = format!("const {name}: u32 = {}u;", m.id());
             assert!(source.contains(&want), "shader.wgsl lacks `{want}`");
         }
+        let want = format!("const CUSTOM_BASE: u32 = {CUSTOM_BASE}u;");
+        assert!(
+            include_str!("../custom.wgsl").contains(&want),
+            "custom.wgsl lacks `{want}`"
+        );
+        assert!(f32::from(CUSTOM_BASE) > Material::Terrain.id());
+        let at = |m: Material, slot: Option<u8>| Instance {
+            surface: slot,
+            ..Instance::new(Shape::Box, Vec3::ZERO, Vec3::ONE, 0.0, [1.0; 3]).with_material(m)
+        };
+        assert_eq!(at(Material::Brick, None).shader_id(), 2.0);
+        assert_eq!(at(Material::Brick, Some(0)).shader_id(), 34.0);
+        assert_eq!(
+            at(Material::Terrain, Some(255)).shader_id(),
+            16.0 + 32.0 * 256.0
+        );
     }
 
     /// WGSL forbids mixing bitwise and arithmetic operators without
@@ -1726,8 +1801,9 @@ mod tests {
     /// so every other test here, does not.
     #[test]
     fn no_expression_mixes_bitwise_and_arithmetic_operators_unparenthesised() {
+        let scene = scene_wgsl(None);
         for (name, source) in [
-            ("scene", SCENE_WGSL),
+            ("scene", scene.as_str()),
             ("post", POST_WGSL),
             ("bloom", BLOOM_WGSL),
         ] {
@@ -1771,41 +1847,15 @@ mod tests {
     /// GLSL ES 3.00; the native test adapter never takes that path.
     #[test]
     fn every_entry_point_translates_to_glsl_es_300() {
-        for (source, entry_points) in [(SCENE_WGSL, 18), (POST_WGSL, 3), (BLOOM_WGSL, 4)] {
-            translates_to_glsl_es_300(source, entry_points);
-        }
-    }
-
-    fn translates_to_glsl_es_300(source: &str, entry_points: usize) {
-        let module = naga::front::wgsl::parse_str(source).unwrap();
-        let info = naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
-        )
-        .validate(&module)
-        .unwrap();
-        let options = glsl::Options {
-            version: glsl::Version::new_gles(300),
-            ..Default::default()
-        };
-        assert_eq!(module.entry_points.len(), entry_points);
-        for ep in &module.entry_points {
-            let pipeline = glsl::PipelineOptions {
-                shader_stage: ep.stage,
-                entry_point: ep.name.clone(),
-                multiview: None,
-            };
-            let mut out = String::new();
-            glsl::Writer::new(
-                &mut out,
-                &module,
-                &info,
-                &options,
-                &pipeline,
-                naga::proc::BoundsCheckPolicies::default(),
-            )
-            .and_then(|mut w| w.write())
-            .unwrap_or_else(|e| panic!("{}: {e}", ep.name));
+        let scene = scene_wgsl(None);
+        let surfaced = scene_wgsl(Some(crate::fixture::SURFACES));
+        for (source, entry_points) in [
+            (scene.as_str(), 18),
+            (surfaced.as_str(), 18),
+            (POST_WGSL, 3),
+            (BLOOM_WGSL, 4),
+        ] {
+            assert_eq!(translate_to_glsl_es_300(source), Ok(entry_points));
         }
     }
 }

@@ -17,6 +17,7 @@ fn a_game_without_models_draws_its_shapes_and_figures() {
         beasts: fixture::BEASTS,
         models: &[],
         info: &[],
+        surfaces: None,
     })
     .unwrap();
     assert_eq!(ModelId(0).height(), 0.0, "there is no model 0");

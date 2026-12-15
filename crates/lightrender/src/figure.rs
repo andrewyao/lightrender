@@ -960,6 +960,9 @@ pub enum BadAsset {
     /// The model at this place is not the one the table names, or its far
     /// twin is not among them.
     Model(usize),
+    /// The game's custom surfaces do not compile into the scene shader:
+    /// naga's account of why.
+    Surfaces(String),
 }
 
 pub(crate) struct Reader<'a> {
