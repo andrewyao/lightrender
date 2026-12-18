@@ -366,15 +366,17 @@ pub enum Hands {
 /// ahead, +X its left. The legs keep to the gait.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Reach {
-    /// Where each wrist is from its own shoulder, in arm lengths. `None`
-    /// leaves that arm to the gait.
+    /// Where each wrist is, in arm lengths, from where its shoulder is with
+    /// the arm left to the gait (`None`). The shoulder then gives toward it,
+    /// up, forward, or back, as a collarbone lets it.
     pub left: Option<Vec3>,
     pub right: Option<Vec3>,
     /// Which way each elbow points as it bends.
     pub left_elbow: Vec3,
     pub right_elbow: Vec3,
-    /// Radians the chest turns about the spine: + brings the right
-    /// shoulder forward. The head turns half as far back.
+    /// Radians the chest turns about the spine, each joint of it taking a
+    /// share: + brings the right shoulder forward. The head turns half as
+    /// far back.
     pub twist: f32,
     /// Radians the chest leans forward from the waist. The head lifts
     /// most of the way back to look ahead.
@@ -481,6 +483,13 @@ const STROKE_ELBOW: Vec3 = Vec3::new(-1.0, -0.6, -0.2);
 const OVER_SHOULDER: Vec3 = Vec3::new(-0.1, 0.55, -0.45);
 /// Where the right hand rests on the hip, from the right shoulder.
 const ON_HIP: Vec3 = Vec3::new(-0.25, -0.85, 0.1);
+/// Radians a collarbone turns at the most: forward for an arm straight
+/// ahead, forward for one straight across the chest, back for one straight
+/// behind, and up for one straight overhead.
+const SHRUG_FORWARD: f32 = 0.42;
+const SHRUG_ACROSS: f32 = 0.36;
+const SHRUG_BACK: f32 = 0.35;
+const SHRUG_UP: f32 = 0.45;
 /// Which way the elbow points reaching over the shoulder, +X outward.
 const UP_ELBOW: Vec3 = Vec3::new(1.0, 0.8, 0.3);
 
@@ -1692,6 +1701,47 @@ impl Figures {
         self.turn(locals, arm.lower, arc(wrist - elbow, want_wrist - elbow));
     }
 
+    /// Turns the chest by `turn` in the figure's frame, each joint of the
+    /// spine up from the hips taking an equal share.
+    fn bend(&self, rig: Rig, locals: &mut [(Quat, Vec3); JOINTS], turn: Quat) -> Vec<usize> {
+        let spine: Vec<usize> = std::iter::successors(Some(rig.chest), |&j| self.parents[j])
+            .take_while(|&j| j != rig.pelvis)
+            .collect();
+        let share = Quat::IDENTITY.slerp(turn, 1.0 / spine.len() as f32);
+        for &j in &spine {
+            self.turn(locals, j, share);
+        }
+        spine
+    }
+
+    /// Lets the collarbone `arm` hangs from give toward `target`, on a chest
+    /// turned by `chest` from facing ahead. Returns the collarbone.
+    fn shrug(
+        &self,
+        rig: Rig,
+        locals: &mut [(Quat, Vec3); JOINTS],
+        arm: Arm,
+        target: Vec3,
+        chest: Quat,
+    ) -> Option<usize> {
+        let collar = self.parents[arm.upper].filter(|&j| j != rig.chest)?;
+        let shoulder = self.at(locals, arm.upper);
+        let to = chest.inverse() * (target - shoulder) / self.length(locals, arm).max(1e-4);
+        let to = to.clamp_length_max(1.0);
+        let out = (chest.inverse() * (shoulder - self.at(locals, collar)))
+            .x
+            .signum();
+        // An arm hanging or held a little off the side moves nothing.
+        let forward = (SHRUG_FORWARD * (to.z - 0.15).max(0.0)
+            + SHRUG_ACROSS * (-out * to.x).max(0.0)
+            + SHRUG_BACK * (to.z + 0.15).min(0.0))
+        .min(SHRUG_FORWARD);
+        let up = SHRUG_UP * ((to.y + 0.6) / 1.6).max(0.0);
+        let turn = Quat::from_rotation_y(-out * forward) * Quat::from_rotation_z(out * up);
+        self.turn(locals, collar, chest * turn * chest.inverse());
+        Some(collar)
+    }
+
     /// Where joint `j` is in the figure's frame on `locals`.
     fn at(&self, locals: &[(Quat, Vec3); JOINTS], j: usize) -> Vec3 {
         self.posed(locals, Affine3A::IDENTITY)[j].translation.into()
@@ -1886,7 +1936,7 @@ impl Figures {
         let look = r.look.filter(|a| a.is_finite()).map(|a| a.clamp(-1.7, 1.7));
         if twist != 0.0 || lean != 0.0 || look.is_some() || turn != Quat::IDENTITY {
             let chest = Quat::from_rotation_y(twist) * Quat::from_rotation_x(lean);
-            self.turn(&mut full, rig.chest, chest);
+            joints.extend(self.bend(rig, &mut full, chest));
             // Turns are in the figure's frame: undo the chest's and the
             // hips', then look.
             let neck = look.map_or(
@@ -1894,14 +1944,16 @@ impl Figures {
                 |a| Quat::from_rotation_y(a) * (chest * turn).inverse(),
             );
             self.turn(&mut full, rig.neck, neck);
-            joints.extend([rig.chest, rig.neck]);
+            joints.push(rig.neck);
         }
+        let chest = Quat::from_rotation_y(twist) * Quat::from_rotation_x(lean) * turn;
         for (arm, hand, elbow) in [
             (rig.left, r.left, r.left_elbow),
             (rig.right, r.right, r.right_elbow),
         ] {
             if let Some(hand) = hand.filter(|h| h.is_finite()) {
                 let target = self.at(&full, arm.upper) + hand * self.length(&full, arm);
+                joints.extend(self.shrug(rig, &mut full, arm, target, chest));
                 self.reach(&mut full, arm, target, elbow);
                 joints.extend([arm.upper, arm.lower]);
             }
@@ -2372,6 +2424,79 @@ mod tests {
                     at(Hands::Free, Joint::RightHand),
                     "{c:?} weight 0 is the gait"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_shoulder_gives_toward_the_hand_and_rests_when_it_hangs() {
+        for c in Character::HUMANS {
+            for (hand, shoulder, out) in [
+                (Joint::LeftHand, Joint::LeftShoulder, 1.0),
+                (Joint::RightHand, Joint::RightShoulder, -1.0),
+            ] {
+                let at = |r: Reach, j: Joint| own(c, 0.8, Pose::default(), Hands::Reach(r), j);
+                let to = |v: Vec3| {
+                    let v = Some(v * Vec3::new(out, 1.0, 1.0));
+                    let (left, right) = if out > 0.0 { (v, None) } else { (None, v) };
+                    Reach {
+                        left,
+                        right,
+                        ..Reach::default()
+                    }
+                };
+                let rest = at(Reach::default(), shoulder);
+                let elbow = match hand {
+                    Joint::LeftHand => Joint::LeftElbow,
+                    _ => Joint::RightElbow,
+                };
+                let bent = at(Reach::default(), elbow);
+                let arm = rest.distance(bent) + bent.distance(at(Reach::default(), hand));
+                let gives = |v: Vec3| (at(to(v), shoulder) - rest) / arm * Vec3::new(out, 1.0, 1.0);
+
+                let hanging = gives(Vec3::NEG_Y);
+                assert!(hanging.length() < 0.01, "{c:?} {hand:?} hanging: {hanging}");
+                let ahead = gives(Vec3::Z * 0.9);
+                assert!(ahead.z > 0.05, "{c:?} {hand:?} ahead: {ahead}");
+                let across = gives(Vec3::new(-0.7, -0.2, 0.3));
+                assert!(across.z > 0.05, "{c:?} {hand:?} across: {across}");
+                let behind = gives(Vec3::new(0.2, -0.3, -0.7));
+                assert!(behind.z < -0.02, "{c:?} {hand:?} behind: {behind}");
+                let above = gives(Vec3::Y * 0.9);
+                assert!(above.y > 0.05, "{c:?} {hand:?} above: {above}");
+
+                // However the shoulder gives, the hand is where it was asked.
+                for v in [Vec3::Z * 0.8, Vec3::new(-0.6, -0.3, 0.4), Vec3::Y * 0.8] {
+                    let want = rest + v * Vec3::new(out, 1.0, 1.0) * arm;
+                    let got = at(to(v), hand);
+                    assert!(
+                        got.distance(want) < 0.01 * arm,
+                        "{c:?} {hand:?} at {got}, not {want}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_whole_spine_shares_a_turn() {
+        for c in Character::HUMANS {
+            let heading = |twist: f32, name: &str| {
+                let hands = Hands::Reach(Reach {
+                    twist,
+                    ..Reach::default()
+                });
+                let f = figure(c, Vec3::ZERO, 0.0, holding(hands, Pose::default()));
+                let m = figures().world(&f)[joint_index(name)].matrix3;
+                Quat::from_mat3a(&m).normalize()
+            };
+            let mut last = 0.0;
+            for (name, want) in [("spine_01", 0.3), ("spine_02", 0.6), ("spine_03", 0.9)] {
+                let d = heading(0.9, name) * heading(0.0, name).inverse() * Vec3::Z;
+                let by = d.x.atan2(d.z);
+                assert!((by - want).abs() < 0.02, "{c:?} {name} turned {by}");
+                assert!(by > last, "{c:?} {name} turns past the one below");
+                last = by;
             }
         }
     }
