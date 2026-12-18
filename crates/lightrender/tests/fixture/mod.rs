@@ -13,6 +13,9 @@ use super::{ModelId, ModelInfo, assets};
 
 pub const FIGURES: &[u8] = include_bytes!("figures.bin");
 pub const FIGURES_V1: &[u8] = include_bytes!("figures-v1.bin");
+/// `figures.bin` cut to the man, the five clips every family plays, and a
+/// 1024² texture, by `examples/trim_figures.rs`.
+pub const FIGURES_MAN: &[u8] = include_bytes!("figures-man.bin");
 pub const BEASTS: &[u8] = include_bytes!("beasts.bin");
 pub const PROPS: &[u8] = include_bytes!("props.bin");
 /// Custom surfaces, as a game installs them (`Assets::surfaces`).

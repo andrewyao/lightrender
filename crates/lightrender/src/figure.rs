@@ -3,8 +3,9 @@
 //! animation clips. More bodies come and go in packs.
 //!
 //! A game bakes the files and installs them (`assets::install`). The people
-//! are one LSFG file. The animals are an LSBS file: "LSBS", a u8 count,
-//! then per animal a u32 length and an LSFG file of its own skeleton,
+//! are one LSFG file, holding the man, or the man then the woman. The
+//! animals are an LSBS file: "LSBS", a u8 count, all four or none, then per
+//! animal a u32 length and an LSFG file of its own skeleton,
 //! clips, and one body. Every number is little-endian; a rest is f32 x 4 rotation then
 //! f32 x 3 translation:
 //!
@@ -943,10 +944,11 @@ pub(crate) fn figures() -> &'static Figures {
 /// people and the embedded animals always are.
 pub(crate) fn family(character: Character) -> Option<Arc<Figures>> {
     if let Some(i) = Character::BEASTS.iter().position(|&b| b == character) {
-        return Some(crate::assets::loaded().beasts[i].clone());
+        return crate::assets::loaded().beasts.get(i).cloned();
     }
     if Character::HUMANS.contains(&character) {
-        return Some(crate::assets::loaded().figures.clone());
+        let figures = &crate::assets::loaded().figures;
+        return (character.slot() < figures.bodies.len()).then(|| figures.clone());
     }
     PACKED.read().ok()?.get(&character).cloned()
 }
@@ -1114,10 +1116,10 @@ impl Figures {
             return Err(BadAsset::Magic);
         }
         let count = usize::from(r.u8()?);
-        if count != Character::BEASTS.len() {
+        if count != 0 && count != Character::BEASTS.len() {
             return Err(BadAsset::Beasts(count));
         }
-        Character::BEASTS
+        Character::BEASTS[..count]
             .iter()
             .map(|&c| {
                 let n = r.u32()?;
@@ -1126,9 +1128,9 @@ impl Figures {
             .collect()
     }
 
-    /// An LSFG file of `characters`' bodies on one skeleton, playing
-    /// `clip_names`. A `rigged` skeleton has the arms and chest a bow is
-    /// drawn with, and exactly `JOINTS` joints.
+    /// An LSFG file of the first of `characters`' bodies, at least one, on
+    /// one skeleton, playing `clip_names`. A `rigged` skeleton has the arms
+    /// and chest a bow is drawn with, and exactly `JOINTS` joints.
     fn parse_family(
         bytes: &[u8],
         clip_names: [&'static str; 5],
@@ -1253,9 +1255,10 @@ impl Figures {
         };
 
         let count = usize::from(r.u8()?);
-        if count != characters.len() {
+        if count == 0 || count > characters.len() {
             return Err(BadAsset::Characters(count));
         }
+        let characters = &characters[..count];
         let mut bodies = Vec::with_capacity(count);
         for _ in 0..count {
             let mut body = Self::parse_body(&mut r, &reference, joints, dressed)?;
@@ -3259,6 +3262,22 @@ mod tests {
         assert!(!Character::Fox.has_hands() && Character::Man.has_hands());
         let foreign = Figures::parse_beasts(&BEAST_ASSET[..BEAST_ASSET.len() - 1]);
         assert_eq!(foreign.unwrap_err(), BadAsset::Truncated);
+    }
+
+    #[test]
+    fn a_game_may_install_no_animals_and_only_the_man_but_not_some_animals() {
+        assert!(Figures::parse_beasts(b"LSBS\0").unwrap().is_empty());
+        let mut two = BEAST_ASSET.to_vec();
+        two[4] = 2;
+        assert_eq!(
+            Figures::parse_beasts(&two).unwrap_err(),
+            BadAsset::Beasts(2)
+        );
+
+        let man = Figures::parse(crate::fixture::FIGURES_MAN).unwrap();
+        assert_eq!(man.bodies.len(), 1);
+        assert_eq!(man.clips.len(), CLIP_NAMES.len());
+        assert!(man.swim.is_none() && man.acts.is_none());
     }
 
     /// Every pack in the fixtures, so the bodies in them are tested
