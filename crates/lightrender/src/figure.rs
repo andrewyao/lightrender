@@ -49,7 +49,7 @@
 //! own rest as the clip turns it from the clips' rest, and moving it as far,
 //! scaled by how long its bone is next to the clips'.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
 use bytemuck::{Pod, Zeroable};
@@ -148,23 +148,27 @@ pub enum Outfit {
     Ranger,
     Guard,
     Smith,
+    /// Only the arms of `Bare`, for a person seen through their own eyes.
+    /// No asset holds it: it is cut from every body that has arms.
+    Arms,
 }
 
 impl Outfit {
-    /// In the order a version 3 asset numbers them.
-    pub const ALL: [Outfit; 5] = [
+    /// In the order a version 3 asset numbers them, then `Arms`.
+    pub const ALL: [Outfit; 6] = [
         Outfit::Bare,
         Outfit::Peasant,
         Outfit::Ranger,
         Outfit::Guard,
         Outfit::Smith,
+        Outfit::Arms,
     ];
 
     /// What a body is drawn in when its asset lacks this outfit.
     fn stand_in(self) -> Outfit {
         match self {
             Outfit::Guard | Outfit::Smith => Outfit::Peasant,
-            Outfit::Bare | Outfit::Peasant | Outfit::Ranger => Outfit::Bare,
+            Outfit::Bare | Outfit::Peasant | Outfit::Ranger | Outfit::Arms => Outfit::Bare,
         }
     }
 }
@@ -832,6 +836,68 @@ pub(crate) struct Mesh {
     pub indices: Vec<u16>,
 }
 
+/// How much of a vertex, of 255, must follow an arm to be cut out with it.
+const ARM_WEIGHT: u32 = 230;
+/// How far past the shoulder a cut sleeve runs, as a share of the upper arm.
+const SLEEVE_PAST: f32 = 0.9;
+/// How wide it is there, next to where it was cut, loose at the armpit.
+const SLEEVE_TAPER: f32 = 0.5;
+
+impl Mesh {
+    /// Adds to `out` the part of this mesh that follows the joints `keep`
+    /// marks, an arm whose first joint is `upper`. Its cut end runs on as a
+    /// tube past the shoulder, `from` the bind pose's elbow `to` there, so
+    /// the arm's owner never sees into it.
+    fn cut_arm(&self, out: &mut Mesh, keep: &[bool], upper: usize, [from, to]: [Vec3; 2]) {
+        let at = |i: u16| &self.vertices[usize::from(i)];
+        let follows = |i: &u16| {
+            let v = at(*i);
+            let on = v.joints.iter().zip(v.weights);
+            let kept = on.filter(|&(&j, _)| keep[usize::from(j)]);
+            kept.map(|(_, w)| u32::from(w)).sum::<u32>() >= ARM_WEIGHT
+        };
+        // By place, as a seam in the texture doubles its vertices.
+        let place = |i: u16| at(i).pos.map(f32::to_bits);
+        let (arm, rest): (Vec<&[u16]>, Vec<&[u16]>) = self
+            .indices
+            .chunks_exact(3)
+            .partition(|t| t.iter().all(follows));
+        let edges = |t: &[u16]| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])];
+        let beyond: BTreeSet<_> = rest
+            .iter()
+            .flat_map(|t| edges(t))
+            .map(|(a, b)| (place(b), place(a)))
+            .collect();
+
+        let back = to - from;
+        let way = back.normalize_or_zero();
+        let mut moved = BTreeMap::new();
+        let mut put = |i: u16, past: bool| {
+            *moved.entry((i, past)).or_insert_with(|| {
+                let mut v = *at(i);
+                if past {
+                    let round = (Vec3::from(v.pos) - to).reject_from_normalized(way);
+                    v.pos = (to + back * SLEEVE_PAST + round * SLEEVE_TAPER).to_array();
+                    v.joints = [upper as u8, 0, 0, 0];
+                    v.weights = [255, 0, 0, 0];
+                }
+                out.vertices.push(v);
+                (out.vertices.len() - 1) as u16
+            })
+        };
+        for t in arm {
+            out.indices.extend(t.iter().map(|&i| put(i, false)));
+            for (a, b) in edges(t) {
+                if beyond.contains(&(place(a), place(b))) {
+                    let [a, b, past_a, past_b] =
+                        [put(a, false), put(b, false), put(a, true), put(b, true)];
+                    out.indices.extend([b, a, past_a, b, past_a, past_b]);
+                }
+            }
+        }
+    }
+}
+
 /// One character's meshes, bind, rest, and texture.
 #[derive(Debug)]
 pub(crate) struct Body {
@@ -1307,7 +1373,25 @@ impl Figures {
                 group[limb.upper] = Some(1);
                 group[limb.lower] = Some(1);
             }
+            let arms = [rig.left, rig.right].map(|arm| {
+                // A joint comes after its parent.
+                let mut below = vec![false; joints];
+                for j in 0..joints {
+                    below[j] = j == arm.upper || f.parents[j].is_some_and(|p| below[p]);
+                }
+                (arm, below)
+            });
             for body in &mut f.bodies {
+                let mut cut = Mesh {
+                    vertices: Vec::new(),
+                    indices: Vec::new(),
+                };
+                for (arm, below) in &arms {
+                    let bone = [arm.lower, arm.upper]
+                        .map(|j| Vec3::from(body.inverse_bind[j].inverse().translation));
+                    body.bare.cut_arm(&mut cut, below, arm.upper, bone);
+                }
+                body.worn.push((Outfit::Arms, cut));
                 body.girth = (0..joints)
                     .map(|j| {
                         let child = (0..joints).find(|&k| f.parents[k] == Some(j))?;
@@ -1350,6 +1434,7 @@ impl Figures {
             for i in 0..usize::from(r.u8()?) {
                 let outfit = *Outfit::ALL
                     .get(usize::from(r.u8()?))
+                    .filter(|&&o| o != Outfit::Arms)
                     .ok_or(BadAsset::Outfit(i))?;
                 if (outfit == Outfit::Bare) != (i == 0) || meshes.iter().any(|m| m.0 == outfit) {
                     return Err(BadAsset::Outfit(i));
@@ -1422,7 +1507,7 @@ impl Figures {
         let body = self.body(character);
         let lowest = Outfit::ALL
             .into_iter()
-            .filter(|&o| body.wears(o))
+            .filter(|&o| o != Outfit::Arms && body.wears(o))
             .flat_map(|outfit| {
                 self.skin(&Figure {
                     character,
@@ -2133,11 +2218,11 @@ mod tests {
         figures().skin(f).collect()
     }
 
-    /// The outfits the embedded asset dresses `c` in, `Bare` first.
+    /// The whole bodies the embedded asset dresses `c` in, `Bare` first.
     fn worn(c: Character) -> impl Iterator<Item = Outfit> {
         Outfit::ALL
             .into_iter()
-            .filter(move |&o| family(c).expect("embedded").body(c).wears(o))
+            .filter(move |&o| o != Outfit::Arms && family(c).expect("embedded").body(c).wears(o))
     }
 
     fn joint_index(name: &str) -> usize {
@@ -2568,7 +2653,7 @@ mod tests {
         assert_eq!(m.clips.len(), CLIP_NAMES.len());
         for c in Character::HUMANS {
             let b = m.body(c);
-            for outfit in Outfit::ALL.into_iter().filter(|&o| b.wears(o)) {
+            for outfit in worn(c) {
                 let mesh = b.mesh(outfit);
                 assert!(mesh.vertices.len() > 1000 && mesh.indices.len().is_multiple_of(3));
                 assert!(
@@ -2762,6 +2847,44 @@ mod tests {
             let b = f.body(c);
             assert!(!b.wears(Outfit::Peasant));
             assert!(std::ptr::eq(b.mesh(Outfit::Peasant), b.mesh(Outfit::Bare)));
+        }
+    }
+
+    #[test]
+    fn arms_are_worn_alone_and_run_on_past_the_shoulder() {
+        for c in Character::HUMANS {
+            let f = family(c).expect("embedded");
+            let (rig, b) = (f.rig.unwrap(), f.body(c));
+            let (arms, bare) = (b.mesh(Outfit::Arms), b.mesh(Outfit::Bare));
+            assert!(arms.indices.len() * 2 < bare.indices.len(), "{c:?}");
+            for arm in [rig.left, rig.right] {
+                let at = |j: usize| Vec3::from(b.inverse_bind[j].inverse().translation);
+                let (shoulder, elbow) = (at(arm.upper), at(arm.lower));
+                let along = |v: &SkinVertex| {
+                    (Vec3::from(v.pos) - shoulder).dot(elbow - shoulder)
+                        / shoulder.distance_squared(elbow)
+                };
+                let of = |v: &&SkinVertex| usize::from(v.joints[0]) == arm.upper;
+                let ends: Vec<f32> = arms.vertices.iter().filter(of).map(along).collect();
+                let past = ends.iter().filter(|&&t| (t + SLEEVE_PAST).abs() < 1e-3);
+                assert!(past.count() > 5, "{c:?} has no tube past its shoulder");
+                assert!(ends.iter().any(|&t| t > 0.5), "{c:?} has no upper arm");
+            }
+            let on_arm = |j: usize| {
+                let mut j = Some(j);
+                std::iter::from_fn(|| {
+                    let now = j?;
+                    j = f.parents[now];
+                    Some(now)
+                })
+                .any(|j| j == rig.left.upper || j == rig.right.upper)
+            };
+            for v in &arms.vertices {
+                let on = v.joints.iter().zip(v.weights);
+                let off = on.filter(|&(&j, _)| !on_arm(j.into()));
+                let off: u32 = off.map(|(_, w)| u32::from(w)).sum();
+                assert!(off <= 255 - ARM_WEIGHT, "{c:?} shows its trunk");
+            }
         }
     }
 
