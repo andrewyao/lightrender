@@ -243,7 +243,7 @@ fn fs_ocean(in: Water) -> @location(0) vec4<f32> {
     let spread = fine + 0.0012;
     let facets = exp(-tan2 / (2.0 * spread)) / (6.2831853 * spread * nh * nh * nh * nh);
     let hf = 0.02 + 0.98 * pow(1.0 - max(dot(v, h), 0.0), 5.0);
-    let glitter = min(hf * facets / (4.0 * max(nv, 0.12)) * 0.42, 26.0) * lit * g.sun_color.rgb;
+    var glitter = min(hf * facets / (4.0 * max(nv, 0.12)) * 0.42, 26.0) * lit * g.sun_color.rgb;
 
     // Light that went in and came out again: most through the thin crests,
     // looking toward the sun.
@@ -257,7 +257,7 @@ fn fs_ocean(in: Water) -> @location(0) vec4<f32> {
 
     // The fish, seen down through the surface.
     if sea.fish.w > 0.0 {
-        let down = refract(-v, normalize(mix(vec3<f32>(0.0, 1.0, 0.0), n, 0.5)), 0.75);
+        let down = refract(-v, normalize(mix(vec3<f32>(0.0, 1.0, 0.0), n, 0.25)), 0.75);
         let deep = max(in.world.y - sea.fish.y, 0.0);
         let at = in.world.xz + down.xz * deep / max(-down.y, 0.2) - sea.fish.xz;
         let way = sea.fish_way.xy;
@@ -267,9 +267,12 @@ fn fs_ocean(in: Water) -> @location(0) vec4<f32> {
         // Widest behind the head, thin at the tail, then the fork of it.
         let girth = sea.fish.w * (0.15 * sqrt(max(1.0 - l * l, 0.0)) * (0.75 + 0.35 * l) + 0.09 * smoothstep(0.72, 1.0, -l) * smoothstep(1.12, 1.0, -l));
         let blur = 0.03 + deep * 0.09;
-        let dark = (1.0 - smoothstep(-blur, blur, abs(side - wag) - girth)) * exp(-deep * 0.42);
+        let dark = (1.0 - smoothstep(-blur, blur, abs(side - wag) - girth)) * exp(-deep * 0.24);
         body *= 1.0 - 0.88 * dark;
-        mirror *= 1.0 - 0.35 * dark * (1.0 - fresnel);
+        // More than a shadow would take from a mirror, or it is lost at a
+        // low angle.
+        mirror *= 1.0 - 0.84 * dark;
+        glitter *= 1.0 - 0.8 * dark;
     }
 
     // The hull darkens the water it stands in.
