@@ -92,6 +92,11 @@ impl Offscreen {
         self.renderer.set_backdrop(colour);
     }
 
+    /// See `Renderer::set_ocean`.
+    pub fn set_ocean(&mut self, ocean: Option<crate::ocean::Ocean>) {
+        self.renderer.set_ocean(ocean);
+    }
+
     /// See `Renderer::set_terrain`.
     pub fn set_terrain(&mut self, id: u64, terrain: &Terrain) {
         self.renderer.set_terrain(&self.device, id, terrain);

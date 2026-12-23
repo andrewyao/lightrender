@@ -17,12 +17,15 @@ use crate::draw::{MAX_LIGHTS, Material, PointLight, SceneDraw, Shape, Terrain};
 use crate::figure::{self, Character, Figure, JOINTS, Outfit, SkinVertex};
 use crate::mesh;
 use crate::model::{self, ModelVertex};
+use crate::ocean::Ocean;
 use crate::post::{HDR_FORMAT, OVERLAY_FORMAT, Post};
 
 mod cull;
+mod ocean;
 mod shadow;
 
 use cull::{Item, PASSES, sights, sort_into_runs};
+use ocean::Water;
 use shadow::{CASCADES, SHADOW_RES, sun_view_proj};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -240,6 +243,13 @@ pub struct Renderer {
     depth: Option<(wgpu::TextureView, [u32; 2])>,
     /// A flat linear colour drawn in place of the sky and the ground.
     backdrop: Option<[f32; 3]>,
+    /// The sea drawn in place of the ground, and what draws it: made when
+    /// a game first has one.
+    ocean: Option<Ocean>,
+    water: Option<Water>,
+    globals_layout: wgpu::BindGroupLayout,
+    shadow_layout: wgpu::BindGroupLayout,
+    output: wgpu::TextureFormat,
 }
 
 impl Renderer {
@@ -831,6 +841,11 @@ impl Renderer {
             terrain: BTreeMap::new(),
             depth: None,
             backdrop: None,
+            ocean: None,
+            water: None,
+            globals_layout,
+            shadow_layout,
+            output,
         }
     }
 
@@ -848,6 +863,12 @@ impl Renderer {
     /// covers them: how icons are cut out.
     pub fn set_backdrop(&mut self, colour: Option<[f32; 3]>) {
         self.backdrop = colour;
+    }
+
+    /// Draws `ocean` under every frame in place of the ground, with its own
+    /// sky, until given another or `None`. Give it each frame what has moved.
+    pub fn set_ocean(&mut self, ocean: Option<Ocean>) {
+        self.ocean = ocean;
     }
 
     /// Lays down land under every frame until `drop_terrain(id)`, in place
@@ -1141,6 +1162,25 @@ impl Renderer {
             self.draw_figures(&mut casters, i + 1);
         }
 
+        if let Some(o) = &self.ocean {
+            self.water
+                .get_or_insert_with(|| {
+                    Water::new(
+                        device,
+                        &self.globals_layout,
+                        &self.shadow_layout,
+                        self.post.is_some(),
+                        self.output,
+                        o.detail,
+                    )
+                })
+                .set(device, queue, o, view);
+        }
+        let water = self
+            .water
+            .as_ref()
+            .filter(|_| self.ocean.is_some() && self.backdrop.is_none());
+
         let (depth, _) = self.depth.as_ref().expect("made above");
         // The sky covers the clear; this only matters if it does not.
         let sky = self.backdrop.unwrap_or(sky);
@@ -1194,14 +1234,17 @@ impl Renderer {
         });
         pass.set_bind_group(0, &self.globals_group, &[]);
         pass.set_bind_group(1, &self.shadow_group, &[]);
-        if self.backdrop.is_none() {
+        if let Some(w) = water {
+            w.draw_sky(&mut pass);
+        } else if self.backdrop.is_none() {
             pass.set_pipeline(&self.sky);
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&self.ground);
             pass.draw(0..6, 0..1);
         }
 
-        self.triangles = self.scene_triangles(&runs[0], &model_runs[0]);
+        self.triangles =
+            self.scene_triangles(&runs[0], &model_runs[0]) + water.map_or(0, Water::triangles);
         pass.set_pipeline(&self.solid);
         self.draw_terrain(&mut pass);
         self.draw_instances(&mut pass, &runs, 0);
@@ -1209,6 +1252,9 @@ impl Renderer {
         self.draw_models(&mut pass, &model_runs, 0);
         pass.set_pipeline(&self.figure);
         self.draw_figures(&mut pass, 0);
+        if let Some(w) = water {
+            w.draw(&mut pass);
+        }
 
         // Markings go over the scene, or into an overlay of their own.
         // That pass runs even with none, to clear the overlay.
@@ -1806,6 +1852,7 @@ mod tests {
             ("scene", scene.as_str()),
             ("post", POST_WGSL),
             ("bloom", BLOOM_WGSL),
+            ("ocean", include_str!("../ocean.wgsl")),
         ] {
             operators_parenthesised(name, source);
         }
@@ -1852,6 +1899,7 @@ mod tests {
         for (source, entry_points) in [
             (scene.as_str(), 18),
             (surfaced.as_str(), 18),
+            (super::ocean::ocean_wgsl().as_str(), 21),
             (POST_WGSL, 3),
             (BLOOM_WGSL, 4),
         ] {

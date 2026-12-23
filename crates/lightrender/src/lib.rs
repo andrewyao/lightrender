@@ -9,6 +9,7 @@
 //! - `figure`  skinned people and animals, posed on the CPU.
 //! - `mesh`    unit meshes for each shape.
 //! - `model`   static textured models a game places: trees, rocks, tools.
+//! - `ocean`   the open sea a game may have in place of the ground.
 //! - `render`  the GPU passes. Draws into any texture view.
 //!   - `cull`    what each pass draws: frustum, fog, far twins, batching.
 //!   - `shadow`  the sun's cascaded shadow maps.
@@ -33,6 +34,7 @@ pub mod draw;
 pub mod figure;
 mod mesh;
 pub mod model;
+pub mod ocean;
 mod post;
 mod render;
 pub mod scene;
@@ -165,6 +167,11 @@ impl Gpu {
     /// See `Renderer::set_bloom`.
     pub fn set_bloom(&mut self, on: bool) {
         self.renderer.set_bloom(on);
+    }
+
+    /// See `Renderer::set_ocean`.
+    pub fn set_ocean(&mut self, ocean: Option<ocean::Ocean>) {
+        self.renderer.set_ocean(ocean);
     }
 
     /// See `Renderer::set_terrain`.
