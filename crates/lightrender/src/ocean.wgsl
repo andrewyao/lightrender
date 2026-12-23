@@ -266,8 +266,9 @@ fn fs_ocean(in: Water) -> @location(0) vec4<f32> {
         let wag = sin(l * 2.6 - g.clock.x * 7.0) * 0.05 * (1.0 - l) * sea.fish.w;
         // Widest behind the head, thin at the tail, then the fork of it.
         let girth = sea.fish.w * (0.15 * sqrt(max(1.0 - l * l, 0.0)) * (0.75 + 0.35 * l) + 0.09 * smoothstep(0.72, 1.0, -l) * smoothstep(1.12, 1.0, -l));
-        let blur = 0.03 + deep * 0.09;
-        let dark = (1.0 - smoothstep(-blur, blur, abs(side - wag) - girth)) * exp(-deep * 0.24);
+        let blur = 0.03 + deep * 0.04;
+        let dark = (1.0 - smoothstep(-blur, blur, abs(side - wag) - girth)) * exp(-deep * 0.16)
+            * (1.0 - smoothstep(1.0, 1.12, abs(l)));
         body *= 1.0 - 0.88 * dark;
         // More than a shadow would take from a mirror, or it is lost at a
         // low angle.
